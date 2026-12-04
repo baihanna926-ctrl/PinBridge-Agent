@@ -71,7 +71,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                     detected_cli = str(win_path)
                     break
 
-    lceda_ok = False
     if detected_cli:
         print(f"[OK] 嘉立创 EDA CLI 路径: {detected_cli}")
         try:
@@ -92,7 +91,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                 conn = val.get("connected", False)
                 conn_tag = "已连接运行中客户端" if conn else "未连接窗口（执行任务时可通过 lceda-pro open 启动会话）"
                 print(f"[OK] lceda-pro doctor: 版本={ver}, endpoint={ep}, 状态={conn_tag}")
-                lceda_ok = True
             else:
                 print(f"[WARN] lceda-pro doctor 返回异常: {raw[:200]}")
         except Exception as exc:
