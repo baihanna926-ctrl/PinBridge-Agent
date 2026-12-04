@@ -10,6 +10,7 @@
 [![Track](https://img.shields.io/badge/赛道-AI%20Agent-orange.svg)](#)
 [![MCU](https://img.shields.io/badge/MCU-STM32%20%7C%20ESP32--S3-green.svg)](#)
 [![Status](https://img.shields.io/badge/Status-Phase%201%20立项启动-yellow.svg)](ACCEPTANCE.md)
+[![CI](https://github.com/baihanna926-ctrl/PinBridge-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/baihanna926-ctrl/PinBridge-Agent/actions/workflows/ci.yml)
 
 ---
 
@@ -117,6 +118,8 @@ cp .env.example .env
 ```bash
 pinbridge doctor
 ```
+
+CI、自动代码审查与本地检查命令见 [docs/CI.md](docs/CI.md)。
 
 ---
 
