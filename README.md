@@ -2,7 +2,9 @@
 
 > **面向 STM32 与 ESP32-S3 的嘉立创 EDA 软硬协同闭环 AI 助手**
 >
-> 嘉立创 EDA「AI 驱动硬件开发工具生态热身赛」· **AI Agent 赛道** 参赛项目
+> **统一参赛话题**：#嘉立创EDA AI生态热身赛
+>
+> 参赛赛道：**AI Agent 赛道**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Track](https://img.shields.io/badge/赛道-AI%20Agent-orange.svg)](#)
@@ -118,7 +120,47 @@ pinbridge doctor
 
 ---
 
-## 6. 目标验收表与开发路线图
+## 6. 测试案例复现说明（安装、运行命令与预期结果）
+
+仓库 `examples/` 目录规划了 **3 个可运行的真实 `.eprj3` 测试案例**（随开发进度逐步解锁对应子命令）：
+
+### 案例 1：ESP32-S3 物联网开发板（`examples/01_esp32s3_iot_board/`）
+- **运行命令**（规划）：
+  ```bash
+  pinbridge audit examples/01_esp32s3_iot_board/board.eprj3
+  pinbridge codegen examples/01_esp32s3_iot_board/board.eprj3 --target esp-idf -o outputs/case01_fw
+  ```
+- **预期结果**：
+  1. 成功解析 `.eprj3` 并输出 ESP32-S3 引脚连接拓扑（Type-C USB、I2C 传感器、SPI 屏幕、按键/LED）及电源树 JSON；
+  2. 完成 Strapping 引脚（`GPIO0/3/45/46`）、Octal PSRAM 占用及 USB 差分引脚专项审计报告；
+  3. 在 `outputs/case01_fw` 生成与原理图引脚 100% 对应的 `board_pins.h` 与可编译的 ESP-IDF 板级自检固件。
+
+### 案例 2：STM32 控制采集板（`examples/02_stm32_ctrl_board/`）
+- **运行命令**（规划）：
+  ```bash
+  pinbridge audit examples/02_stm32_ctrl_board/board.eprj3
+  pinbridge codegen examples/02_stm32_ctrl_board/board.eprj3 --target stm32-hal -o outputs/case02_fw
+  ```
+- **预期结果**：
+  1. 提取 STM32 主控外设拓扑（SWD、HSE 晶振、UART、I2C、PWM、ADC）；
+  2. 完成 `BOOT0/NRST/SWD`、5V 容忍（FT）电平域与 ADC 通道合法性审查；
+  3. 生成 STM32 引脚映射配置、`board_pins.h` 及 HAL 外设巡检源码。
+
+### 案例 3：典型错题板自动修复 & v1→v2 改版同步（`examples/03_faulty_and_rev_diff/`）
+- **运行命令**（规划）：
+  ```bash
+  pinbridge audit examples/03_faulty_and_rev_diff/faulty_v1.eprj3
+  pinbridge fix examples/03_faulty_and_rev_diff/faulty_v1.eprj3 --apply
+  pinbridge diff examples/03_faulty_and_rev_diff/board_v1.eprj3 examples/03_faulty_and_rev_diff/board_v2.eprj3 -o outputs/case03_patch
+  ```
+- **预期结果**：
+  1. 准确检出预埋的 5+ 类经典嵌入式硬件暗雷（Strapping 误拉、I2C 缺上拉、UART `TX/RX` 未交叉、SWD 冲突等）；
+  2. 调用嘉立创 EDA CLI 执行修复/标注后，自动二次复检确认高危错误清零，且工程可在嘉立创 EDA 中正常打开；
+  3. 对比 v1/v2 两版工程，输出引脚/外设变更报告与固件侧引脚变更 Patch；当遇到引脚资源不足或异常输入时给出明确的异常处理与回退提示。
+
+---
+
+## 7. 目标验收表与开发路线图
 
 完整的逐项验收标准与实时完成状态请查看 **[ACCEPTANCE.md](ACCEPTANCE.md)**。
 
@@ -132,7 +174,7 @@ pinbridge doctor
 
 ---
 
-## 7. 多模型验证计划
+## 8. 多模型验证计划
 
 本项目支持通过 OpenAI 兼容接口切换多款主流大模型，后续将在 `benchmarks/` 目录中基于 3 个真实测试案例横向验证以下指标：
 - 问题检出率（Recall）与误报率（False Positive Rate）
@@ -141,6 +183,10 @@ pinbridge doctor
 
 ---
 
-## 8. 开源协议
+## 9. 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源，欢迎各位嵌入式与硬件开发者提 Issue、PR 或直接拿自己的 `.eprj3` 工程试用反馈。
+
+---
+
+`#嘉立创EDA AI生态热身赛`
