@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pinbridge-agent"
+version = "0.1.0"
+description = "面向 STM32 与 ESP32-S3 的嘉立创 EDA 软硬协同闭环 AI 助手"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+pinbridge = "pinbridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
