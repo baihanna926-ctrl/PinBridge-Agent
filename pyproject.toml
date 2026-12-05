@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pinbridge-agent"
 version = "0.1.0"
-description = "面向 STM32 与 ESP32-S3 的嘉立创 EDA 软硬协同闭环 AI 助手"
+description = "跨手册硬件审查、非Pin-to-Pin主控迁移三端重构与固件编译闭环系统"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
