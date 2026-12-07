@@ -117,10 +117,17 @@ pip install -e .
 cp .env.example .env
 ```
 
-### 5.3 运行环境与端点自检
+### 5.3 运行环境自检与工程解析
 
 ```bash
+# 1. 环境与 lceda-pro 桥接端点自检
 pinbridge doctor
+
+# 2. 解析任意 .eprj3 工程（提取多页原理图语义拓扑 + .epcb2 版图空间扇出方位）
+pinbridge parse path/to/your_project.eprj3 -o outputs/semantic_graph.json
+
+# 3. 运行自动化单元测试
+python -m unittest discover -s tests -v
 ```
 
 ---
@@ -170,8 +177,8 @@ pinbridge doctor
 
 | 阶段 | 时间周期 | 核心目标 | 状态 |
 | :--- | :--- | :--- | :--- |
-| **Phase 1** | 2026.12.03 — 12.10 | `lceda-pro` 端点摸底、高难度工程闭环立项、初始化仓库与自检框架 | 🔄 进行中 |
-| **Phase 2** | 2026.12.11 — 12.24 | 完成 `.eprj3`（`.esch2`/`.epcb2`）全板拓扑解析器与 Datasheet 动态规格抽取模块 | ⏳ 待开始 |
+| **Phase 1** | 2026.12.03 — 12.07 | `lceda-pro` 端点摸底、高难度工程闭环立项通过、初始化仓库与自检框架 | ✅ 已完成 |
+| **Phase 2** | 2026.12.07 — 12.24 | 完成 `.eprj3`（`.esch2`/`.epcb2`）全板拓扑空间解析器与 Datasheet 动态规格抽取模块 | 🔄 进行中 |
 | **Phase 3** | 2026.12.25 — 01.08 | 完成跨手册电气/热裕量核算引擎 + CP-SAT 非 Pin-to-Pin 引脚重映射与阻容重算求解器 | ⏳ 待开始 |
 | **Phase 4** | 2027.01.09 — 01.22 | 打通 `lceda-pro` 原理图/PCB局部重布/BOM 三端联动重构、ECO 输出与双端 DRC 复检闭环 | ⏳ 待开始 |
 | **Phase 5** | 2027.01.23 — 02.02 | 打通跨平台固件迁移、GCC/ESP-IDF 编译在环验证、事务级 MCP Server 与多模型评测 | ⏳ 待开始 |

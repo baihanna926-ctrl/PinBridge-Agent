@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from pinbridge import __version__
+from pinbridge.eda.eprj3_parser import Eprj3ParseError, parse_eprj3_project
 
 DEFAULT_WIN_LCEDA_PATHS = (
     Path("C:/Program Files/lceda-pro/lceda-pro.exe"),
@@ -19,11 +20,11 @@ DEFAULT_WIN_LCEDA_PATHS = (
 
 
 def _load_dotenv_if_exists(env_path: Path) -> dict[str, str]:
-    """轻量读取本地 .env 文件（不依赖第三方库），仅用于环境自检。"""
+    """轻量读取本地 .env 文件（不依赖第三方库）。"""
     values: dict[str, str] = {}
     if not env_path.is_file():
         return values
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -37,16 +38,14 @@ def _get_config(key: str, dotenv_values: dict[str, str]) -> str:
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
-    """检查本地 Python、环境变量与嘉立创 EDA CLI 就绪状态。"""
+    """检查本地 Python、环境变量与嘉立创 EDA CLI (lceda-pro) 就绪状态。"""
     print(f"PinBridge-Agent v{__version__} 环境自检\n" + "=" * 40)
 
-    # 1. Python 版本检查
     py_ver = sys.version_info
     py_ok = py_ver >= (3, 10)
     status_py = "[OK]" if py_ok else "[FAIL]"
     print(f"{status_py} Python 版本: {py_ver.major}.{py_ver.minor}.{py_ver.micro} (要求 >= 3.10)")
 
-    # 2. .env 配置检查
     env_file = Path.cwd() / ".env"
     dotenv_values = _load_dotenv_if_exists(env_file)
     if env_file.is_file():
@@ -54,7 +53,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     else:
         print("[WARN] 配置文件: 未找到 .env（可复制 .env.example 为 .env 后填写）")
 
-    # 3. 嘉立创 EDA CLI (lceda-pro / easyeda-pro) 路径与端点实时检测
     cli_path = _get_config("LCEDA_CLI_PATH", dotenv_values)
     detected_cli: str | None = None
     if cli_path and Path(cli_path).exists():
@@ -71,7 +69,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                     detected_cli = str(win_path)
                     break
 
-    lceda_ok = False
     if detected_cli:
         print(f"[OK] 嘉立创 EDA CLI 路径: {detected_cli}")
         try:
@@ -92,7 +89,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
                 conn = val.get("connected", False)
                 conn_tag = "已连接运行中客户端" if conn else "未连接窗口（执行任务时可通过 lceda-pro open 启动会话）"
                 print(f"[OK] lceda-pro doctor: 版本={ver}, endpoint={ep}, 状态={conn_tag}")
-                lceda_ok = True
             else:
                 print(f"[WARN] lceda-pro doctor 返回异常: {raw[:200]}")
         except Exception as exc:
@@ -100,7 +96,6 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     else:
         print("[WARN] 嘉立创 EDA CLI: 未检测到 lceda-pro，请安装 v4.1.60+ 客户端并在 .env 配置 LCEDA_CLI_PATH")
 
-    # 4. 大模型 API Key 检查
     api_key = _get_config("LLM_API_KEY", dotenv_values)
     model_name = _get_config("LLM_MODEL", dotenv_values) or "(未设置)"
     if api_key and api_key != "your_api_key_here":
@@ -112,17 +107,110 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0 if py_ok else 1
 
 
+def cmd_parse(args: argparse.Namespace) -> int:
+    """解析真实 .eprj3 工程（.esch2 原理图 + .epcb2 版图 + 可选网表），输出全板拓扑与空间扇出图谱。"""
+    try:
+        sem = parse_eprj3_project(
+            target_path=args.project,
+            mcu_designator=args.mcu,
+            netlist_path=args.netlist,
+        )
+    except Eprj3ParseError as exc:
+        print(f"[ERROR] 工程解析失败: {exc}", file=sys.stderr)
+        return 2
+
+    payload = sem.to_compact_dict(include_all_components=args.all_components)
+
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[OK] 全板语义与空间图谱 JSON 已写入: {out_path}")
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"工程名称: {sem.project_name}  ({sem.eprj3_path})")
+    print(f"原理图页: {', '.join(sem.sheets)} | 元件总数: {sem.total_components} | 网络总数: {sem.total_nets}")
+    print(f"电源轨  : {', '.join(sem.power_rails) or '(无)'} | 地网络: {', '.join(sem.ground_nets) or '(无)'}")
+
+    if sem.pcb_summary:
+        ps = sem.pcb_summary
+        pad_pct = ps.pad_net_match_rate * 100
+        print(
+            f"PCB 版图: {', '.join(ps.pcb_files)} | {ps.copper_layer_count} 层 ({', '.join(ps.copper_layers)}) | "
+            f"已布局元件={ps.placed_component_count} | 焊盘网络同步率={ps.pad_net_matched}/{ps.pad_net_checked} ({pad_pct:.2f}%)"
+        )
+
+    if sem.netlist_cross_check:
+        cc = sem.netlist_cross_check
+        rate_pct = cc["match_rate"] * 100
+        print(
+            f"网表互验: 对比 {cc['checked_pins']} 个引脚, 匹配 {cc['matched_pins']} 个 ({rate_pct:.2f}%)"
+        )
+
+    if not sem.primary_mcu:
+        print("[WARN] 未自动识别到 MCU 主控器件，可通过 --mcu <位号> 指定。")
+        return 0
+
+    print("-" * 86)
+    pcb_loc_str = ""
+    if sem.mcu_pcb_placement:
+        mp = sem.mcu_pcb_placement
+        pcb_loc_str = f" | PCB={mp.side}@({mp.x_mm}mm, {mp.y_mm}mm)"
+    print(
+        f"主控 MCU: {sem.primary_mcu} | {sem.mcu_part_name} ({sem.mcu_package}, LCSC: {sem.mcu_lcsc_part}){pcb_loc_str}"
+    )
+    io_cnt = sum(1 for p in sem.mcu_pins if p.role == "connected_io")
+    pwr_cnt = sum(1 for p in sem.mcu_pins if p.role in ("power", "gnd"))
+    nc_cnt = sum(1 for p in sem.mcu_pins if p.role == "explicit_nc")
+    flt_cnt = sum(1 for p in sem.mcu_pins if p.role == "floating")
+    print(
+        f"引脚统计: 共 {len(sem.mcu_pins)} 脚 (信号={io_cnt}, 电源/地={pwr_cnt}, 显式NC={nc_cnt}, 悬空未标NC={flt_cnt})"
+    )
+    print("-" * 86)
+    for p in sem.mcu_pins:
+        if p.role not in ("connected_io", "floating"):
+            continue
+        peer_desc = ", ".join(
+            f"{pr.designator}.{pr.pin_number}({pr.part_name}"
+            + (f"@{','.join(pr.supply_rails)}" if pr.supply_rails else "")
+            + (f",{pr.pcb_sector}:{pr.pcb_distance_mm}mm" if pr.pcb_sector and pr.pcb_distance_mm is not None else "")
+            + ")"
+            for pr in p.peers
+        )
+        pas_desc = ", ".join(
+            f"{pe.designator}[{pe.kind}:{pe.value}->{pe.other_net}]" for pe in p.passives
+        )
+        details = " | ".join(x for x in (peer_desc, pas_desc) if x)
+        net_tag = p.net if p.net else "<FLOATING!>"
+        sec_tag = f"[{p.dominant_pcb_sector:<2}]" if p.dominant_pcb_sector else "    "
+        print(f"  Pin {p.pin_number:>2} ({p.pin_name:<18}) -> {net_tag:<14} {sec_tag} {details}")
+    print("-" * 86)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
-        description="PinBridge-Agent：面向 STM32 与 ESP32-S3 的嘉立创 EDA 软硬协同闭环 AI 助手",
+        description="PinBridge-Agent：跨手册硬件审查、主控迁移重构与固件编译闭环系统",
     )
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
 
     subparsers = parser.add_subparsers(dest="command", help="可用子命令")
 
-    doctor_parser = subparsers.add_parser("doctor", help="检查本地 Python、LLM 与嘉立创 EDA CLI 环境")
+    doctor_parser = subparsers.add_parser("doctor", help="检查本地 Python、LLM 与嘉立创 lceda-pro 端点环境")
     doctor_parser.set_defaults(func=cmd_doctor)
+
+    parse_parser = subparsers.add_parser("parse", help="解析 .eprj3(.esch2/.epcb2) 提取全板语义拓扑与 PCB 空间方位")
+    parse_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    parse_parser.add_argument("--mcu", help="指定主控 MCU 位号（默认自动识别）")
+    parse_parser.add_argument("--netlist", help="可选：指定导出的 .net 网表文件进行引脚级交叉验证")
+    parse_parser.add_argument("--json", action="store_true", help="直接向标准输出打印完整 JSON")
+    parse_parser.add_argument("--all-components", action="store_true", help="JSON 中包含全部无源/阵列元件明细")
+    parse_parser.add_argument("-o", "--output", help="将解析后的语义与空间图谱 JSON 保存到文件")
+    parse_parser.set_defaults(func=cmd_parse)
 
     return parser
 
