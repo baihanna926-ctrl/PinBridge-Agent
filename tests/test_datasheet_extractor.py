@@ -15,7 +15,6 @@ from pinbridge.datasheet import (
 )
 from pinbridge.datasheet.pdf_reader import read_datasheet_document
 
-
 SAMPLE_STM32_DATASHEET_MD = """
 STM32F407VET6 Arm Cortex-M4 32-bit MCU
 Package: LQFP-100
