@@ -13,6 +13,17 @@
 
 ---
 
+## 一句话看懂：它能帮你做什么？（通俗版）
+
+**PinBridge-Agent 就像一个装在嘉立创 EDA 里的「老硬件工程师 + 嵌入式程序员」AI 搭档**——专门帮你**查电路隐患、换主控芯片、自动改图排版、顺便把配套代码也写好**：
+
+1. **帮你「体检排雷」（防止一上电就冒烟）**：同时翻阅板上所有芯片的数据手册，定量算出稳压芯片会不会**过热烧毁**、5V 信号有没有灌进只能承受 3.3V 的引脚、有没有误占芯片内部保留引脚（如 ESP32-S3 Octal PSRAM 引脚）。
+2. **帮你「跨芯片换脑」（缺货/降本/升级一键换主控）**：比如把 STM32 换成国产 RISC-V、100 脚大芯片或带 Wi-Fi 的 ESP32——**引脚排布完全不一样也没关系**，系统会结合 PCB 周边元件方位自动分配最顺手、不绕线的引脚并重算外围阻容；如果新芯片实在带不动，直接报出精确冲突，绝不胡编乱造。
+3. **直接动手「改嘉立创图纸 + 整理防重叠」（出错自动一键撤回）**：直接通过 `lceda-pro` CLI 从立创商城检索器件、自动放电阻连线、自动打悬空 NC 标记、自动把重叠的文字短线整理干净并复检 DRC；写回前自动快照备份，异常立即无损回滚。
+4. **帮你「同步改固件代码」（软硬件不再打架）**：硬件换芯片或挪引脚后，自动对比 `v1 -> v2` 差异，生成新的 `board_pins.h`、初始化代码与改版补丁（`board_pins.patch`），并做编译在环自检。
+
+---
+
 ## 1. 工程背景、解决难题与实际价值
 
 面向**全系嵌入式板卡**（ARM Cortex-M、RISC-V、无线 SoC 及外围电源/传感器/驱动电路）的**安全裕量审查、芯片缺货/国产替代换主控与底层固件迁移**三大高价值工程场景：
@@ -90,88 +101,121 @@ PinBridge-Agent/
 
 ---
 
-## 5. 快速开始
+## 5. 具体怎么使用（快速开始）
 
-> 当前处于 **Phase 1（立项启动与环境打通）**，已提供基础 CLI 框架与嘉立创 `lceda-pro` 实时端点自检。
+普通用户支持**两种使用方式**：直接用命令行一键跑流程（CLI 模式），或者接入 AI 聊天工具用自然语言指挥嘉立创 EDA（MCP 模式）。
 
-### 5.1 安装依赖
+### 5.1 首次准备（2 分钟）
 
-```bash
-# 克隆仓库
-git clone https://github.com/baihanna926-ctrl/PinBridge-Agent.git
-cd PinBridge-Agent
+1. **嘉立创 EDA 专业版（v4.1.60+）**：在客户端「设置 → 系统设置 → 常规 → 运行模式」切换为 **半离线模式**（允许本地 `.eprj3` 读写）。
+2. **安装 PinBridge-Agent**（Python 3.10+，核心功能零第三方强制依赖）：
+   ```powershell
+   git clone https://github.com/baihanna926-ctrl/PinBridge-Agent.git
+   cd PinBridge-Agent
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1
+   pip install -e .
+   ```
+3. **（可选）配置大模型**：复制 `.env.example` 为 `.env` 填入 API Key（DeepSeek / OpenAI / 兼容接口均可）；**不填也可完全离线运行**定量审查、引脚求解、原理图自动修复与防重叠整理。
+4. **环境自检**：
+   ```powershell
+   pinbridge doctor
+   ```
+   看到 Python 与 `lceda-pro` 均为 `[OK]` 即可开始使用。
 
-# 创建虚拟环境并可编辑安装（推荐 Python 3.10+）
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
+### 5.2 方式一：命令行（CLI）日常常用命令
 
-pip install -e .
-```
+假设你的嘉立创工程路径为 `my_board.eprj3`：
 
-### 5.2 配置环境变量
+```powershell
+# 1) 全板拓扑 + PCB 方位解析与 100% 网表交叉核验
+pinbridge parse my_board.eprj3 -o outputs/semantic_graph.json
 
-复制 `.env.example` 为 `.env`，填入 `lceda-pro` 路径（可选，支持自动探测）与大模型 API Key：
+# 2) 动态抽取整板器件或任意芯片手册 (.pdf/.txt/.md) 电气/热/Pinmux 规格书
+pinbridge extract-ds my_board.eprj3 -o outputs/board_specs.json
 
-```bash
-cp .env.example .env
-```
+# 3) 跨手册体检排雷（查 LDO 热降额、5V 过压、PSRAM/Strapping 冲突；加 --offline 纯离线不花 Token）
+pinbridge audit my_board.eprj3 --offline
 
-### 5.3 运行环境自检与工程解析
+# 4) 自动改图修复（默认安全预览不改文件；确认后加 --apply 写入嘉立创，自动快照备份 + DRC 复检）
+pinbridge fix my_board.eprj3 --add-pullup SPI1_CS:3V3:10kΩ
+pinbridge fix my_board.eprj3 --add-pullup SPI1_CS:3V3:10kΩ --apply --gui
 
-```bash
-# 1. 环境与 lceda-pro 桥接端点自检
-pinbridge doctor
+# 5) 一键整理原理图防文字/引脚重叠（自动拉长短线、重排四向标签、校验 DRC 与网表零变更）
+pinbridge tidy my_board.eprj3 --apply --gui
 
-# 2. 解析任意 .eprj3 工程（提取多页原理图语义拓扑 + .epcb2 版图空间扇出方位）
-pinbridge parse path/to/your_project.eprj3 -o outputs/semantic_graph.json
+# 6) 跨型号 / 跨架构一键换主控 + 阻容重算 + 生成迁移固件并编译自检（加 --apply 联动双端 DRC 与 BOM）
+pinbridge migrate my_board.eprj3 --to-mcu STM32F407VET6 -o outputs/eco_f407
 
-# 3. 动态抽取任意芯片手册 (.pdf/.txt/.md) 或整板 .eprj3 器件电气/热/Pinmux 规格书
-pinbridge extract-ds path/to/your_project.eprj3 -o outputs/board_specs.json
-# （加 --use-llm 可启用大模型增强补全复杂芯片手册复用表）
+# 7) 硬件改版前后对比，自动生成改版报告与固件 board_pins.patch 补丁
+pinbridge diff v1.eprj3 v2.eprj3 -o outputs/rev_diff
 
-# 4. 运行自动化单元测试
+# 8) 运行自动化单元测试
 python -m unittest discover -s tests -v
 ```
 
+### 5.3 方式二：接入 AI 聊天工具自然语言操控（MCP 模式）
+
+将仓库根目录的 [mcp_config.example.json](mcp_config.example.json) 配置进任意支持 MCP 的客户端（如 Cursor、Claude Desktop、Antigravity 等），即可挂载 `pinbridge mcp serve` 提供的 7 个事务级工具。配置完成后直接打字对话即可：
+
+- *“帮我检查 `D:\my_board\board.eprj3` 有没有稳压过热或 5V 烧脚隐患。”*
+- *“把这块板子的主控换成 `ESP32-S3-WROOM-1-N16R8`，算一下要改哪些电阻电容，顺便把 ESP-IDF 引脚头文件写好。”*
+- *“先预览原理图修复方案，确认后再帮我放上拉电阻并跑 DRC 复检。”*
+
+### 5.4 安全防呆机制
+
+- **默认只看不改（Dry-Run）**：任何会修改工程文件的命令默认仅输出预览计划，必须显式传入 `--apply` 才会写入。
+- **事务快照与自动回滚**：写入前自动将 `sch + pcb` 备份到 `.pinbridge_backup/`；若运行中遇到异常、在线模式冲突或网表意外变更，自动无损回滚到修改前状态。
+
 ---
 
-## 6. 测试案例复现说明（安装、运行命令与预期结果）
+## 6. 3 个真实测试案例复现说明（均已实测通过）
 
-仓库 `examples/` 目录规划了 **3 个覆盖不同芯片架构与工程闭环的真实 `.eprj3` 案例**（随开发进度逐步解锁对应子命令）：
+仓库 `examples/` 目录提供 **3 个在嘉立创 EDA 专业版中用真实立创现货料号构建的 `.eprj3` 工程案例**（详细实测数据见各案例 `README.md`）：
 
-### 案例 1：工业传感控制板跨架构国产替代三端重构（`examples/01_mcu_migration_eco/`）
-- **运行命令**（规划）：
-  ```bash
-  pinbridge migrate examples/01_mcu_migration_eco/ctrl_arm.eprj3 --to-mcu CH32V203C8T6 --datasheet docs/datasheets/ --apply -o outputs/case01_eco
-  pinbridge build-verify outputs/case01_eco/firmware
+### 案例 1：工业传感控制板跨架构国产替代（[`examples/01_mcu_migration_eco/`](examples/01_mcu_migration_eco/README.md)）
+- **运行命令**：
+  ```powershell
+  # 1) 国产 RISC-V 平替闭环 (STM32F103C8T6 -> CH32V203C8T6)
+  pinbridge migrate examples/01_mcu_migration_eco/project/industrial_sensor_ctrl.eprj3 --to-mcu CH32V203C8T6 -o outputs/case1_ch32v203
+
+  # 2) 条件变化：跨架构无线升级 (STM32F103C8T6 -> ESP32-S3-WROOM-1-N16R8)
+  pinbridge migrate examples/01_mcu_migration_eco/project/industrial_sensor_ctrl.eprj3 --to-mcu ESP32-S3-WROOM-1-N16R8 -o outputs/case1_esp32s3
+
+  # 3) 异常场景：资源不足 UNSAT 冲突精准拦截
+  pinbridge solve-migrate examples/01_mcu_migration_eco/project/industrial_sensor_ctrl.eprj3 --to-mcu TINY8-UNSAT --target-spec examples/01_mcu_migration_eco/datasheets/tiny8_unsat.json
   ```
-- **预期结果**：
-  1. 自动解析原 ARM 主控板拓扑与新主控 Datasheet 引脚复用矩阵，通过约束求解器输出无冲突引脚重映射与晶振/滤波阻容重算方案；
-  2. 调用 `lceda-pro` 完成主控替换、原理图重连、PCB 变更导入与局部自动布线优化，通过 `sch_Drc` 与 `pcb_Drc` 双端零错误复检，导出立创现货 BOM 与完整工程变更单（`ECO.md`）；
-  3. 自动完成固件时钟树、中断与外设驱动跨架构迁移，并通过交叉编译器零报错生成 `.elf/.bin` 固件。
+- **实测结果**：
+  1. 21 器件、140/140 引脚（100%）原理图/PCB/网表交叉一致，准确识别 N/E/S/W 四象限扇出；
+  2. `CH32V203` 17 路零冲突映射 + 固件校验通过；`ESP32-S3` 自动淘汰 4 个无用引脚（晶振/SWD）、提示 5V I2C 电平转换并产出 ESP-IDF 固件；
+  3. `TINY8-UNSAT` 返回 `feasible = False`，精确列出 12 项硬件冲突与缓解建议。
 
-### 案例 2：多电源域物联网终端板跨手册安全裕量审查与修复（`examples/02_multirail_iot_audit/`）
-- **运行命令**（规划）：
-  ```bash
-  pinbridge audit examples/02_multirail_iot_audit/iot_board.eprj3 --datasheets examples/02_multirail_iot_audit/datasheets/
-  pinbridge fix examples/02_multirail_iot_audit/iot_board.eprj3 --apply
-  pinbridge codegen examples/02_multirail_iot_audit/iot_board.eprj3 --verify-compile -o outputs/case02_fw
-  ```
-- **预期结果**：
-  1. 跨手册定量检出全板电源树时序隐患、LDO 热降额不足、跨电压域 `VIH/VIL`/耐压越限及总线端接缺失等隐性硬伤；
-  2. 通过 `lceda-pro` 自动写回电路修复补丁并通过二次 DRC 复检（异常场景下自动触发事务快照无损回滚）；
-  3. 生成外设驱动与自检工程并通过编译闭环校验。
+### 案例 2：多电源域物联网终端板跨手册安全审查与修复（[`examples/02_multirail_iot_audit/`](examples/02_multirail_iot_audit/README.md)）
+- **运行命令**：
+  ```powershell
+  # 1) 跨手册定量审查（0 误报检出 5 类刻意埋设硬伤）
+  pinbridge audit examples/02_multirail_iot_audit/project/multirail_iot_audit.eprj3 --offline
 
-### 案例 3：电机/执行器驱动采集板升级改版闭环（`examples/03_motor_ctrl_upgrade/`）
-- **运行命令**（规划）：
-  ```bash
-  pinbridge upgrade examples/03_motor_ctrl_upgrade/motor_v1.eprj3 --spec examples/03_motor_ctrl_upgrade/upgrade_spec.yaml --apply -o outputs/case03_v2
-  pinbridge diff examples/03_motor_ctrl_upgrade/motor_v1.eprj3 outputs/case03_v2/motor_v2.eprj3 -o outputs/case03_diff
+  # 2) 在副本上自动写回修复（放 10kΩ 上拉 + 自动标 NC + 二次 DRC 清零）
+  Copy-Item -Recurse examples/02_multirail_iot_audit/project outputs/case2_sandbox
+  pinbridge fix outputs/case2_sandbox/multirail_iot_audit.eprj3 --add-pullup SPI1_CS:3V3:10kΩ --apply --gui
   ```
-- **预期结果**：
-  1. 在锁定既有功率级与接插件位置约束下，完成新增编码器/电流采样通道与主控换封装升级，自动重算采样分压与 RC 滤波参数；
-  2. 同步输出原理图/PCB/BOM 三端更新工程、前后版本 ECO 差异报告及通过编译验证的升级版固件补丁。
+- **实测结果**：
+  1. 18 器件、124/124 焊盘网络（100%）一致，`audit --offline` 零误报精准命中：5V 灌入 `ESP32-S3 IO4/IO5`（`CRITICAL`）、`IO35` Octal PSRAM 冲突（`ERROR`）、`ME6211` 结温 `212.0°C` 热降额（`WARNING`）与悬空脚 `Pin12`（`WARNING`）；
+  2. `fix --apply` 自动放置 `R6 (0402WGF1002TCE, 10kΩ)` 并标记 1 处 No-Connect，**`sch_Drc` 从 `1` 违规清零为 `0`**。
+
+### 案例 3：电机驱动采集板锁定约束升级改版（[`examples/03_motor_ctrl_upgrade/`](examples/03_motor_ctrl_upgrade/README.md)）
+- **运行命令**：
+  ```powershell
+  # 1) 锁定 TB6612FNG 功率级与接插件，从 v1 (STM32F103) 迁移升级至 STM32F407VET6 (LQFP-100)
+  pinbridge migrate examples/03_motor_ctrl_upgrade/v1/motor_ctrl_v1.eprj3 --to-mcu STM32F407VET6 -o outputs/case3_f407
+
+  # 2) 真实对比 v1 与 v2 两版 .eprj3，生成硬件改版报告与 board_pins.patch 固件补丁
+  pinbridge diff examples/03_motor_ctrl_upgrade/v1/motor_ctrl_v1.eprj3 examples/03_motor_ctrl_upgrade/v2/motor_ctrl_v2.eprj3 -o outputs/case3_diff
+  ```
+- **实测结果**：
+  1. `v1`（19 器件，124/124 匹配，DRC=0）与 `v2`（22 器件，182/182 匹配，DRC=0）功率级 PCB 坐标 100% 锁定；
+  2. `migrate` 18 路零冲突重映射并产出通过编译校验的 F4 固件；`diff` 精准捕获主控换型（`C8734 -> C28730`）、新增 `C6/C7 (VCAP 2.2uF)` 与 `R6 (MOT_FAULT)` 及 21 项引脚变更补丁。
 
 ---
 

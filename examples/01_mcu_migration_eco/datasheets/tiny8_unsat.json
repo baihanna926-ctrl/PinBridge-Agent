@@ -1,0 +1,50 @@
+{
+  "part_name": "TINY8-UNSAT",
+  "role": "mcu",
+  "architecture": "8-bit",
+  "package": "SOIC-8",
+  "pin_count": 8,
+  "lcsc_part": "C000000",
+  "manufacturer": "Demo",
+  "source": "case1_unsat_test",
+  "electrical": {
+    "vdd_min_v": 2.7,
+    "vdd_max_v": 5.5,
+    "vdd_nominal_v": 3.3,
+    "abs_max_io_v": 5.5
+  },
+  "pins": [
+    {
+      "pin_number": "1",
+      "pin_name": "PA0",
+      "port": "PA0",
+      "package_side": "W",
+      "functions": [
+        "GPIO",
+        "ADC1_IN0"
+      ]
+    },
+    {
+      "pin_number": "2",
+      "pin_name": "PA1",
+      "port": "PA1",
+      "package_side": "W",
+      "functions": [
+        "GPIO"
+      ]
+    },
+    {
+      "pin_number": "5",
+      "pin_name": "PA2",
+      "port": "PA2",
+      "package_side": "E",
+      "functions": [
+        "GPIO",
+        "NRST"
+      ]
+    }
+  ],
+  "notes": [
+    "仅含 3 个可用 GPIO 的极简 8 脚 MCU，用于验证求解器在硬件资源不足时拒绝幻觉并输出 UNSAT 冲突诊断。"
+  ]
+}
