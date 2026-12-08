@@ -93,12 +93,17 @@ class LcedaBridge:
 
     def query_mode(self) -> dict[str, Any]:
         """查询客户端当前运行模式（须为 HALF_OFFLINE 或 OFFLINE 才允许读写本地 .eprj3）。"""
+        doc = self.doctor()
         res = self.run_subcommand(["mode", "query"], timeout_s=15)
         if not res.get("ok"):
             raise LcedaCliError(f"查询运行模式失败: {res.get('error') or res}")
         val = res.get("value") or {}
         mode = str(val.get("mode", "")).upper()
         if mode == "ONLINE":
+            if not doc.get("connected"):
+                # 客户端未启动时 mode query 可能默认回落为 ONLINE，提示先启动桌面客户端或让 open 自动拉起
+                val["warning"] = "嘉立创 EDA 客户端尚未运行，已允许后续 open 按已保存配置启动并复核。"
+                return val
             raise LcedaCliError(
                 "检测到嘉立创 EDA 客户端当前处于「在线模式 (ONLINE)」，不支持本地 .eprj3 文件系统接口。"
                 "请在客户端「设置 → 系统设置 → 常规 → 运行模式」切换为「半离线模式」并重启客户端。"

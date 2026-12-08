@@ -25,6 +25,7 @@ Thumbs.db
 # Runtime outputs & EDA temp files
 outputs/
 .local_staging/
+.pinbridge_backup/
 *.log
 *.tmp
 *.bak

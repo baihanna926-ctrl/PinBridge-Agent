@@ -16,7 +16,10 @@ from pinbridge.datasheet import (
     extract_board_specs_from_eprj3,
     extract_from_datasheet_file,
 )
+from pinbridge.eda.bridge import LcedaCliError
 from pinbridge.eda.eprj3_parser import Eprj3ParseError, parse_eprj3_project
+from pinbridge.eda.pcb_router import run_pcb_auto_route
+from pinbridge.eda.tidy import run_schematic_tidy
 
 DEFAULT_WIN_LCEDA_PATHS = (
     Path("C:/Program Files/lceda-pro/lceda-pro.exe"),
@@ -264,6 +267,120 @@ def cmd_extract_ds(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tidy(args: argparse.Namespace) -> int:
+    """自动整理原理图过短引脚短线与网络标签/位号重叠，支持事务回滚与 DRC/网表零变更核验。"""
+    try:
+        res = run_schematic_tidy(
+            target_path=args.project,
+            apply_changes=args.apply,
+            page_name=args.page,
+            headless=(not args.gui),
+            keep_open=args.keep_open,
+            focus_ref=args.focus,
+        )
+    except (Eprj3ParseError, LcedaCliError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if not res.error_message else 1
+
+    mode_str = "真实写回整理 (APPLY)" if not res.dry_run else "安全扫描预览 (DRY-RUN)"
+    print(f"PinBridge-Agent 原理图防重叠自动整理 [{mode_str}]")
+    print("=" * 60)
+    print(f"目标工程      : {res.project_name}")
+    print(f"拉长短线数量  : {res.total_stubs_tidied}")
+    print(f"重排网络标签  : {res.total_labels_repositioned}")
+    print(f"外移元件标注  : {res.total_comp_attrs_adjusted}")
+    for p in res.pages:
+        print(
+            f"  - 页 [{p.page_name}]: 扫描导线 {p.wires_scanned} 条 | "
+            f"整理短线 {p.stubs_tidied} | 重排标签 {p.labels_repositioned} (自适应缩放 {p.labels_font_scaled}) | "
+            f"外移元件标注 {p.comp_attrs_adjusted}"
+        )
+    if not res.dry_run:
+        print(f"原理图 DRC    : passed={res.sch_drc_passed}, violations={res.sch_drc_violation_count}")
+        print(f"网表零变更    : {res.netlist_preserved}")
+        if res.backup_dir:
+            print(f"事务快照备份  : {res.backup_dir}")
+    if res.rolled_back:
+        print("[ROLLBACK] 已从事务快照无损回滚工程！")
+    if res.error_message:
+        print(f"[ERROR] {res.error_message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_route(args: argparse.Namespace) -> int:
+    """严格按 IPC-2221 分级线宽执行 PCB 自动画板框、网络类布线、差分对、铺铜与 DRC 复检。"""
+    try:
+        res = run_pcb_auto_route(
+            target_path=args.project,
+            apply_changes=args.apply,
+            add_board_outline=(not args.no_outline),
+            outline_margin_mm=args.margin_mm,
+            add_gnd_pour=(not args.no_pour),
+            headless=(not args.gui),
+            keep_open=args.keep_open,
+        )
+    except (Eprj3ParseError, LcedaCliError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if not res.error_message else 1
+
+    mode_str = "真实写回布线 (APPLY)" if not res.dry_run else "分级线宽规则预览 (DRY-RUN)"
+    print(f"PinBridge-Agent PCB 严格分级线宽自动布线 [{mode_str}]")
+    print("=" * 68)
+    print(f"目标工程 : {res.project_name}")
+    print("\n[单端网络类与 IPC-2221 线宽策略 (单位: mil)]")
+    for nc in res.net_classes:
+        ws = "/".join(f"{w:g}" for w in nc.widths_mil)
+        print(
+            f"  - {nc.name:<15} | 主干={ws}mil, 颈缩>={nc.neck_mil:g}mil, 间距>={nc.clearance_mil:g}mil "
+            f"| {len(nc.nets)}条网: {', '.join(nc.nets[:6])}{'...' if len(nc.nets) > 6 else ''}"
+        )
+    if res.diff_pairs:
+        print("\n[自动识别差分对规则]")
+        for dp in res.diff_pairs:
+            print(
+                f"  - {dp.name:<15} | {dp.p_net}/{dp.n_net} | 线宽={dp.width_mil:g}mil, 线距={dp.gap_mil:g}mil, "
+                f"保护带={dp.guard_mil:g}mil ({dp.impedance_note})"
+            )
+
+    if not res.dry_run:
+        print("\n[实机布线与 DRC 核验结果]")
+        print(f"  布线状态   : {res.auto_route_status}")
+        if res.deoverlapped_components:
+            print(f"  DFM 自动防碰撞推离: {', '.join(res.deoverlapped_components)}")
+        if res.board_outline_mm:
+            print(f"  板框尺寸   : {res.board_outline_mm[0]} mm × {res.board_outline_mm[1]} mm")
+        print(f"  走线段/过孔: {res.total_tracks} 段走线 / {res.total_vias} 个过孔 / 覆铜 {res.pours_rebuilt} 处")
+        print(f"  剩余未布飞线: {res.remaining_ratlines}")
+        print(f"  PCB DRC    : passed={res.pcb_drc_passed}, violations={res.pcb_drc_violation_count}")
+        if res.width_audit:
+            print("\n[布线后实际线宽回读审计]")
+            for wa in res.width_audit:
+                tag = "PASS" if wa.compliant else "WARN"
+                print(
+                    f"  - [{tag}] {wa.net_class:<15} ({wa.segment_count:>3}段) | "
+                    f"实测 min={wa.min_width_mil:g} / med={wa.median_width_mil:g} / max={wa.max_width_mil:g} mil "
+                    f"(规范主干={wa.expected_trunk_mil:g} / 颈缩>={wa.expected_neck_mil:g} mil)"
+                )
+        if res.backup_dir:
+            print(f"\n事务快照备份: {res.backup_dir}")
+
+    if res.rolled_back:
+        print("[ROLLBACK] 已从事务快照无损回滚工程！")
+    if res.error_message:
+        print(f"[ERROR] {res.error_message}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
@@ -296,6 +413,34 @@ def build_parser() -> argparse.ArgumentParser:
     ds_parser.add_argument("--json", action="store_true", help="直接向标准输出打印完整 JSON")
     ds_parser.add_argument("-o", "--output", help="将抽取的规格书 JSON 保存到文件")
     ds_parser.set_defaults(func=cmd_extract_ds)
+
+    tidy_parser = subparsers.add_parser(
+        "tidy",
+        help="原理图防重叠自动整理（拉长短引脚线、重排网络标签与元件标注，并校验 DRC 与网表零变更）",
+    )
+    tidy_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    tidy_parser.add_argument("--page", help="仅整理指定原理图页名称（默认整理所有页）")
+    tidy_parser.add_argument("--apply", action="store_true", help="真实写回整理（默认安全扫描预览）")
+    tidy_parser.add_argument("--gui", action="store_true", help="可见窗口模式执行")
+    tidy_parser.add_argument("--keep-open", action="store_true", help="整理完成后保持嘉立创 EDA 窗口打开以便查看")
+    tidy_parser.add_argument("--focus", help="整理后自动选中并缩放聚焦指定位号（如 USB1）")
+    tidy_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    tidy_parser.set_defaults(func=cmd_tidy)
+
+    route_parser = subparsers.add_parser(
+        "route",
+        help="严格按 IPC-2221 分级线宽执行 PCB 板框、差分对、自动布线、铺铜与 DRC 复检",
+    )
+    route_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    route_parser.add_argument("--apply", action="store_true", help="真实写入 PCB 布线与覆铜（默认仅预览线宽策略）")
+    route_parser.add_argument("--no-outline", action="store_true", help="跳过自动生成/更新板框")
+    route_parser.add_argument("--no-pour", action="store_true", help="跳过自动 GND 覆铜")
+    route_parser.add_argument("--margin-mm", type=float, default=8.0, help="自动板框距外围器件边距 (mm，默认 8.0)")
+    route_parser.add_argument("--gui", action="store_true", help="可见窗口模式执行")
+    route_parser.add_argument("--keep-open", action="store_true", help="布线完成后保持嘉立创 EDA 窗口打开以便查看")
+    route_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    route_parser.set_defaults(func=cmd_route)
+
 
     return parser
 
