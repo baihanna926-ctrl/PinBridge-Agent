@@ -11,6 +11,11 @@ import sys
 from pathlib import Path
 
 from pinbridge import __version__
+from pinbridge.datasheet import (
+    DatasheetExtractError,
+    extract_board_specs_from_eprj3,
+    extract_from_datasheet_file,
+)
 from pinbridge.eda.eprj3_parser import Eprj3ParseError, parse_eprj3_project
 
 DEFAULT_WIN_LCEDA_PATHS = (
@@ -191,6 +196,74 @@ def cmd_parse(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_extract_ds(args: argparse.Namespace) -> int:
+    """从芯片手册 (.pdf/.txt/.md) 或真实 .eprj3 工程动态抽取结构化规格书 JSON。"""
+    target = Path(args.source).expanduser().resolve()
+    is_eprj3 = target.is_dir() or target.suffix.lower() == ".eprj3"
+
+    try:
+        if is_eprj3:
+            specs = extract_board_specs_from_eprj3(
+                eprj3_path=target,
+                use_llm=args.use_llm,
+                model_override=args.model,
+            )
+            payload = {name: sp.to_dict() for name, sp in specs.items()}
+        else:
+            spec = extract_from_datasheet_file(
+                file_path=target,
+                part_name=args.part,
+                use_llm=args.use_llm,
+                model_override=args.model,
+            )
+            specs = {spec.part_name: spec}
+            payload = spec.to_dict()
+    except (DatasheetExtractError, Eprj3ParseError) as exc:
+        print(f"[ERROR] 手册规格抽取失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[OK] 结构化芯片规格 JSON 已写入: {out_path}")
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"芯片手册动态规格抽取结果 (共 {len(specs)} 颗器件)")
+    print("=" * 86)
+    for part_name, sp in specs.items():
+        e = sp.electrical
+        vdd_txt = (
+            f"{e.vdd_min_v}~{e.vdd_max_v}V"
+            if (e.vdd_min_v is not None and e.vdd_max_v is not None)
+            else (f"{e.vdd_nominal_v}V" if e.vdd_nominal_v is not None else "N/A")
+        )
+        extras = []
+        if e.vout_v is not None:
+            extras.append(f"Vout={e.vout_v}V")
+        if e.max_output_current_ma is not None:
+            extras.append(f"Imax={e.max_output_current_ma:g}mA")
+        if e.dropout_mv is not None:
+            extras.append(f"Vdrop={e.dropout_mv:g}mV")
+        if e.theta_ja_c_per_w is not None:
+            extras.append(f"θJA={e.theta_ja_c_per_w:g}°C/W")
+        if e.vih_vdd_ratio is not None:
+            extras.append(f"VIH>={e.vih_vdd_ratio}*VDD")
+        ft_cnt = sum(1 for p in sp.pins if p.five_volt_tolerant is True)
+        if ft_cnt:
+            extras.append(f"5V-FT脚={ft_cnt}")
+
+        print(f"- {part_name} [{sp.role} | {sp.architecture}] 封装={sp.package or 'N/A'} | 引脚={sp.pin_count} | 来源={sp.source}")
+        print(f"    供电={vdd_txt}" + (f" | {' | '.join(extras)}" if extras else ""))
+        if sp.datasheet_url:
+            print(f"    Datasheet: {sp.datasheet_url}")
+    print("=" * 86)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
@@ -211,6 +284,18 @@ def build_parser() -> argparse.ArgumentParser:
     parse_parser.add_argument("--all-components", action="store_true", help="JSON 中包含全部无源/阵列元件明细")
     parse_parser.add_argument("-o", "--output", help="将解析后的语义与空间图谱 JSON 保存到文件")
     parse_parser.set_defaults(func=cmd_parse)
+
+    ds_parser = subparsers.add_parser(
+        "extract-ds",
+        help="从任意芯片手册 (.pdf/.txt/.md) 或 .eprj3 工程动态抽取 Pinmux 与电气/热极限规格",
+    )
+    ds_parser.add_argument("source", help="芯片手册文件路径 (.pdf/.txt/.md) 或 .eprj3 工程路径")
+    ds_parser.add_argument("--part", help="显式指定芯片型号名称（解析单份手册时可选）")
+    ds_parser.add_argument("--use-llm", action="store_true", help="启用大模型对复杂手册/复用功能做结构化增强补全")
+    ds_parser.add_argument("--model", help="覆盖 .env 中的 LLM_MODEL")
+    ds_parser.add_argument("--json", action="store_true", help="直接向标准输出打印完整 JSON")
+    ds_parser.add_argument("-o", "--output", help="将抽取的规格书 JSON 保存到文件")
+    ds_parser.set_defaults(func=cmd_extract_ds)
 
     return parser
 

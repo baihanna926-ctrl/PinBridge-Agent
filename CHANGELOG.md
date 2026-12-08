@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 2026-12-08 — 完成模块 A3（通用芯片手册 Datasheet 动态规格抽取引擎）
+- 新增 `src/pinbridge/llm.py`：轻量级零外部依赖 OpenAI 兼容多模型客户端，支持耗时与 Token 统计及平滑降级。
+- 新增 `src/pinbridge/datasheet/`（`models.py`、`pdf_reader.py`、`extractor.py`），解锁 `pinbridge extract-ds` 命令：
+  - 支持多后端 PDF/文本芯片手册读取（`pymupdf` / `pdfplumber` / `pypdf` / 内置 FlateDecode 兜底）及高价值章节页码智能切片，避免百页手册撑爆大模型上下文；
+  - 支持直接扫描真实 `.eprj3` 工程提取全板主控/LDO/保险丝/传感器/驱动 IC 的供电电压、压差、输出电流、封装典型热阻 $\theta_{JA}$、LQFP/QFN 四边物理方位及官方 Datasheet URL；
+  - 支持可选 `--use-llm` 启用多模型结构化补全 Pinmux 复用矩阵、5V 容忍 (`FT`) 与 `VIH/VIL` 门限。
+- 新增 `tests/test_datasheet_extractor.py` 单元测试（6 项测试全通过），同步更新 `ACCEPTANCE.md`（标记 `A3 ✅`）与 `pyproject.toml`。
+
 ### 2026-12-07 — 立项通过 & 完成模块 A2（`.eprj3` 全板拓扑与 `.epcb2` 空间方位解析引擎）
 - 完成 `src/pinbridge/eda/` 核心解析与客户端桥接模块（`models.py`、`bridge.py`、`eprj3_parser.py`），解锁 `pinbridge parse` 命令：
   - 支持 `.esch2` 多页原理图符号引脚几何变换、并查集 T 型节点导线连通性求解、显式 `NO_CONNECT` 识别及上拉/下拉/串联无源语义抽取；

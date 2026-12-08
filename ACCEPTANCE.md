@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **A1** | 基础框架与端点自检 | 建立规范项目结构，实时探测 Python、模型配置与 `lceda-pro` 桥接端点状态 | 运行自检可准确输出 `lceda-pro doctor` 版本、端点及环境状态 | `pinbridge doctor` | ✅ 已完成 |
 | **A2** | `.eprj3` 全板拓扑与空间解析 | 解析 `.esch2` 多页原理图、`.epcb2` 版图方位与导出网表，零幻觉构建语义图谱 | 无预设假数据，输出引脚级连接拓扑与网表交叉验证匹配率 100% | `pinbridge parse <proj.eprj3>` | ✅ 已完成 |
-| **A3** | 芯片手册 (Datasheet) 动态抽取 | 从任意 MCU / 电源 / 外设 PDF 手册及立创参数中抽取引脚复用表与电气/热极限 | 支持导入新芯片手册自动产出结构化 Pinmux、耐压、`VIH/VIL` 与热阻 JSON | `pinbridge extract-ds <pdf>` | ⏳ 待开始 |
+| **A3** | 芯片手册 (Datasheet) 动态抽取 | 从任意 MCU / 电源 / 外设 PDF 手册及立创参数中抽取引脚复用表与电气/热极限 | 支持导入新芯片手册自动产出结构化 Pinmux、耐压、`VIH/VIL` 与热阻 JSON | `pinbridge extract-ds <pdf>` | ✅ 已完成 |
 | **A4** | 跨手册电气与热安全裕量审查 | 联合多芯片手册定量核算电源时序、LDO/MOS 热降额、跨压裕量与总线端接硬伤 | 准确检出隐性过压/过热/时序/协议隐患，附定量计算过程与定位 | `pinbridge audit <proj.eprj3>` | ⏳ 待开始 |
 | **A5** | 非 Pin-to-Pin 约束求解与阻容重算 | 基于 CP-SAT/Z3 求解跨型号换主控最优引脚重映射，并自动重算分压/滤波/晶振阻容 | 满足全部外设/时钟/DMA/PCB扇出方位约束，无引脚冲突并给出新阻容选型 | `pinbridge solve-migrate ...` | ⏳ 待开始 |
 | **A6** | 原理图/PCB/BOM 三端联动重构与 ECO | 调用 `lceda-pro` 执行器件替换、原理图重连、PCB 局部重布与现货 BOM/ECO 导出 | 修改后通过 `sch_Drc` 与 `pcb_Drc` 双端复检，异常时事务快照无损回滚 | `pinbridge migrate ... --apply` | ⏳ 待开始 |
