@@ -8,6 +8,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pinbridge.eda.astar_router import (
+    DeterministicPcbAStarRouter,
+    PadInfo,
+    select_hybrid_target_nets,
+)
 from pinbridge.eda.bridge import LcedaBridge, LcedaCliError
 from pinbridge.eda.eprj3_parser import _resolve_eprj3_paths, parse_eprj3_project
 from pinbridge.eda.models import SemanticProject
@@ -66,6 +71,12 @@ class PcbRouteResult:
     diff_pairs: list[DiffPairRule] = field(default_factory=list)
     board_outline_mm: tuple[float, float] | None = None
     deoverlapped_components: list[str] = field(default_factory=list)
+    hybrid_ratio_target: float = 0.5
+    pinbridge_routed_nets: list[str] = field(default_factory=list)
+    pinbridge_routed_segments: int = 0
+    pinbridge_routed_vias: int = 0
+    pinbridge_fallback_nets: list[str] = field(default_factory=list)
+    eda_auto_routed_nets: list[str] = field(default_factory=list)
     auto_route_status: str = ""
     total_tracks: int = 0
     total_vias: int = 0
@@ -277,20 +288,17 @@ def build_engine_config(
     return cfg
 
 
-def _build_lceda_route_start_js(
-    engine_config: dict[str, Any],
+def _build_lceda_prep_and_dump_pads_js(
     net_classes_meta: list[dict[str, Any]],
     add_board_outline: bool,
     outline_margin_mm: float,
 ) -> str:
-    """阶段 1：激活 PCB、清理旧线、绘制精确板框、注册网络类并启动 ULTRA_FAST 自动布线，立即返回 jobId。"""
-    cfg_js = json.dumps(engine_config, ensure_ascii=False)
+    """阶段 1：激活 PCB、清理旧线、执行 DFM 封装防碰撞推离、绘制板框、注册网络类并导出所有焊盘几何供自研 A* 内核使用。"""
     nc_js = json.dumps(net_classes_meta, ensure_ascii=False)
     outline_js = "true" if add_board_outline else "false"
     margin_mil = round(outline_margin_mm * MIL_PER_MM)
 
     return f"""
-const ENGINE_CFG = {cfg_js};
 const NET_CLASSES = {nc_js};
 const ADD_OUTLINE = {outline_js};
 const MARGIN_MIL = {margin_mil};
@@ -325,8 +333,8 @@ await delAll(eda.pcb_PrimitiveVia);
 await delAll(eda.pcb_PrimitiveArc);
 await delAll(eda.pcb_PrimitivePour);
 
-// 2.5 DFM 封装 Courtyard 防碰撞自动推离：基于真实焊盘外接矩形消除任何焊盘重叠/间距过近
-const COURTYARD_PAD = 45; // 单边 45 mil (1.14 mm)，两器件焊盘间至少保持 >= 90 mil (2.28 mm) 组装与走线安全间距
+// DFM 封装 Courtyard 防碰撞自动推离
+const COURTYARD_PAD = 45;
 const items = [];
 for (const c of pcbComps) {{
   const cid = c.getState_PrimitiveId();
@@ -350,7 +358,6 @@ for (const c of pcbComps) {{
       minY = Math.min(minY, py - r); maxY = Math.max(maxY, py + r);
     }}
   }}
-  // 锚点权重：主控与板边 USB/端子优先固定，中小封装与阻容优先让位
   const isAnchor = ref === 'U1' || /^(USB|J|CN)\\d*$/i.test(ref);
   const weight = isAnchor ? 1000 : (pads.length >= 8 ? 50 : 1);
   items.push({{
@@ -407,34 +414,39 @@ if (deoverlapped.length > 0) {{
   pcbComps = await eda.pcb_PrimitiveComponent.getAll();
 }}
 
-// 3. 基于去重叠后的精确器件包络在板框层 (11) 绘制紧凑闭合板框
+// 计算并绘制闭合板框
 let outlineMm = null;
-if (ADD_OUTLINE && pcbComps.length > 0) {{
+let boardBoundsMil = null;
+if (pcbComps.length > 0) {{
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const it of items) {{
     minX = Math.min(minX, it.x + it.lOff); maxX = Math.max(maxX, it.x + it.rOff);
     minY = Math.min(minY, it.y + it.bOff); maxY = Math.max(maxY, it.y + it.tOff);
   }}
-  if (eda.pcb_PrimitivePolyline && eda.pcb_PrimitivePolyline.getAll) {{
-    const pls = await eda.pcb_PrimitivePolyline.getAll();
-    const oldOutlineIds = (pls || [])
-      .filter((pl) => pl.getState_Layer && Number(pl.getState_Layer()) === 11)
-      .map((pl) => pl.getState_PrimitiveId());
-    if (oldOutlineIds.length > 0) {{
-      await eda.pcb_PrimitivePolyline.delete(oldOutlineIds);
-    }}
-  }}
   const ox = Math.round(minX - MARGIN_MIL + COURTYARD_PAD);
   const oy = Math.round(minY - MARGIN_MIL + COURTYARD_PAD);
   const ow = Math.round((maxX - minX) + (MARGIN_MIL - COURTYARD_PAD) * 2);
   const oh = Math.round((maxY - minY) + (MARGIN_MIL - COURTYARD_PAD) * 2);
-  const poly = eda.pcb_MathPolygon.createPolygon([ox, oy, 'L', ox + ow, oy, ox + ow, oy + oh, ox, oy + oh, ox, oy]);
-  if (poly) {{
-    await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false);
-    outlineMm = [Math.round((ow / 39.37007874) * 10) / 10, Math.round((oh / 39.37007874) * 10) / 10];
+  boardBoundsMil = [ox, oy, ox + ow, oy + oh];
+  outlineMm = [Math.round((ow / 39.37007874) * 10) / 10, Math.round((oh / 39.37007874) * 10) / 10];
+  if (ADD_OUTLINE) {{
+    if (eda.pcb_PrimitivePolyline && eda.pcb_PrimitivePolyline.getAll) {{
+      const pls = await eda.pcb_PrimitivePolyline.getAll();
+      const oldOutlineIds = (pls || [])
+        .filter((pl) => pl.getState_Layer && Number(pl.getState_Layer()) === 11)
+        .map((pl) => pl.getState_PrimitiveId());
+      if (oldOutlineIds.length > 0) {{
+        await eda.pcb_PrimitivePolyline.delete(oldOutlineIds);
+      }}
+    }}
+    const poly = eda.pcb_MathPolygon.createPolygon([ox, oy, 'L', ox + ow, oy, ox + ow, oy + oh, ox, oy + oh, ox, oy]);
+    if (poly) {{
+      await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false);
+    }}
   }}
 }}
 
+// 注册网络类
 const classColors = {{
   POWER_HIGH: {{ r: 220, g: 38, b: 38, alpha: 1 }},
   POWER_MAIN: {{ r: 234, g: 88, b: 12, alpha: 1 }},
@@ -457,13 +469,91 @@ if (eda.pcb_Drc && eda.pcb_Drc.createNetClass) {{
   }}
 }}
 
+// 导出推离后的精确全板焊盘几何供 Python 障碍感知 A* 引擎使用
+const padList = [];
+for (const c of pcbComps) {{
+  const cid = c.getState_PrimitiveId();
+  const ref = c.getState_Designator ? String(c.getState_Designator() || '') : '';
+  const cx = Number(c.getState_X());
+  const cy = Number(c.getState_Y());
+  const pads = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid) || [];
+  for (const p of pads) {{
+    const px = Number(p.getState_X());
+    const py = Number(p.getState_Y());
+    const net = p.getState_Net ? String(p.getState_Net() || '') : '';
+    const layerId = p.getState_Layer ? Number(p.getState_Layer()) : 1;
+    const shape = p.getState_Pad ? p.getState_Pad() : null;
+    const hole = p.getState_Hole ? p.getState_Hole() : null;
+    let hw = 18, hh = 18;
+    if (Array.isArray(shape) && shape.length >= 3) {{
+      const w1 = Number(shape[1]) || 30;
+      const h1 = Number(shape[2]) || 30;
+      const rot = p.getState_Rotation ? ((Number(p.getState_Rotation()) % 180) + 180) % 180 : 0;
+      if (Math.abs(rot - 90) < 20) {{ hw = h1 / 2; hh = w1 / 2; }}
+      else {{ hw = w1 / 2; hh = h1 / 2; }}
+    }}
+    const isTh = Boolean(layerId === 11 || layerId === 0 || (Array.isArray(hole) && hole.length >= 2 && Number(hole[1]) > 0));
+    padList.push({{
+      pad_id: p.getState_PrimitiveId(),
+      ref,
+      net,
+      layer_id: isTh ? 0 : layerId,
+      x: Math.round(px * 100) / 100,
+      y: Math.round(py * 100) / 100,
+      half_w: Math.round(hw * 100) / 100,
+      half_h: Math.round(hh * 100) / 100,
+      is_through_hole: isTh,
+      comp_cx: Math.round(cx * 100) / 100,
+      comp_cy: Math.round(cy * 100) / 100,
+      comp_pad_count: pads.length,
+    }});
+  }}
+}}
+
+return {{ outlineMm, boardBoundsMil, deoverlapped, pads: padList }};
+"""
+
+
+def _build_lceda_commit_hybrid_and_start_eda_js(
+    segments: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
+    engine_config: dict[str, Any],
+    keep_existing: bool,
+) -> str:
+    """阶段 2.5：将 PinBridge 自研 A* 直布走线与过孔锁定写入画布，再启动嘉立创极速引擎协同补齐其余 ~50% 网络。"""
+    segs_js = json.dumps(segments, ensure_ascii=False)
+    vias_js = json.dumps(vias, ensure_ascii=False)
+    cfg_js = json.dumps(engine_config, ensure_ascii=False)
+    mode_js = "'keep'" if keep_existing else "'remove'"
+
+    return f"""
+const PB_SEGS = {segs_js};
+const PB_VIAS = {vias_js};
+const ENGINE_CFG = {cfg_js};
+
+// 1. 写入 PinBridge 自研引擎直布的锁定走线与过孔 (primitiveLock = true)
+let createdSegs = 0;
+for (const s of PB_SEGS) {{
+  await eda.pcb_PrimitiveLine.create(s.net, s.layer_id, s.x1, s.y1, s.x2, s.y2, s.width_mil, true);
+  createdSegs++;
+}}
+let createdVias = 0;
+for (const v of PB_VIAS) {{
+  await eda.pcb_PrimitiveVia.create(v.net, v.x, v.y, v.drill_mil, v.diameter_mil, 0, null, null, true);
+  createdVias++;
+}}
+if (createdSegs > 0 || createdVias > 0) {{
+  await new Promise((r) => setTimeout(r, 400));
+}}
+
+// 2. 启动嘉立创 ULTRA_FAST 引擎在保留我方锁定走线的前提下协同布完剩余 ~50% 网络
 const rawJob = await eda.pcb_Document.startAutoRouting({{
   optimization: 2,
-  existingPrimitiveMode: 'remove',
+  existingPrimitiveMode: {mode_js},
   engineConfig: ENGINE_CFG,
 }});
 const jobId = typeof rawJob === 'string' ? rawJob : (rawJob && (rawJob.jobId || rawJob.id)) || '';
-return {{ jobId, outlineMm, deoverlapped }};
+return {{ jobId, createdSegs, createdVias }};
 """
 
 
@@ -587,10 +677,11 @@ def run_pcb_auto_route(
     add_board_outline: bool = True,
     outline_margin_mm: float = 8.0,
     add_gnd_pour: bool = True,
+    hybrid_ratio: float = 0.5,
     headless: bool = True,
     keep_open: bool = False,
 ) -> PcbRouteResult:
-    """运行严格分级线宽的 PCB 自动布线闭环（三阶段 Python 轮询防超时，支持事务快照回滚与实测线宽审计）。"""
+    """运行 50/50 混合布线闭环：PinBridge 自研双层障碍感知 A* 直布 ~50% 关键网络 + 嘉立创极速内核协同布齐剩余 ~50% 网络。"""
     import time
 
     proj_dir, eprj3_file = _resolve_eprj3_paths(target_path)
@@ -600,12 +691,27 @@ def run_pcb_auto_route(
     layer_cnt = sem.pcb_summary.copper_layer_count if sem.pcb_summary else 2
     copper_layers = [1, 2, 3, 4] if layer_cnt >= 4 else [1, 2]
 
+    # 预览阶段也给出清晰的 50/50 分工规划
+    pad_counts_preview = {n: len(pins) for n, pins in sem.nets.items()}
+    pb_pool_prev, pb_quota_prev, all_routable_prev = select_hybrid_target_nets(
+        net_classes=net_classes,
+        diff_pairs=diff_pairs,
+        pad_counts_by_net=pad_counts_preview,
+        hybrid_ratio=hybrid_ratio,
+    )
+    pb_preview_nets = [t[0] for t in pb_pool_prev[:pb_quota_prev]]
+    pb_preview_set = set(pb_preview_nets)
+    eda_preview = [n for n in all_routable_prev if n not in pb_preview_set]
+
     result = PcbRouteResult(
         project_name=sem.project_name,
         eprj3_path=str(eprj3_file),
         dry_run=(not apply_changes),
         net_classes=net_classes,
         diff_pairs=diff_pairs,
+        hybrid_ratio_target=hybrid_ratio,
+        pinbridge_routed_nets=pb_preview_nets,
+        eda_auto_routed_nets=eda_preview,
     )
 
     if not apply_changes:
@@ -630,21 +736,77 @@ def run_pcb_auto_route(
     try:
         session_id = bridge.open_project(eprj3_file, headless=headless)
 
-        # 阶段 1：绘制板框、注册网络类并启动 ULTRA_FAST 作业
-        start_js = _build_lceda_route_start_js(
-            engine_config=engine_cfg,
+        # 阶段 1：DFM 封装推离、绘制板框、注册网络类并导出真实焊盘几何
+        prep_js = _build_lceda_prep_and_dump_pads_js(
             net_classes_meta=[asdict(c) for c in net_classes],
             add_board_outline=add_board_outline,
             outline_margin_mm=outline_margin_mm,
         )
-        start_ret = bridge.invoke_js(session_id, start_js, timeout_ms=45000) or {}
-        job_id = str(start_ret.get("jobId") or "")
-        result.deoverlapped_components = list(start_ret.get("deoverlapped") or [])
-        om = start_ret.get("outlineMm")
+        prep_ret = bridge.invoke_js(session_id, prep_js, timeout_ms=45000) or {}
+        result.deoverlapped_components = list(prep_ret.get("deoverlapped") or [])
+        om = prep_ret.get("outlineMm")
         if isinstance(om, list) and len(om) == 2:
             result.board_outline_mm = (float(om[0]), float(om[1]))
 
-        # 阶段 2：从 Python 侧轻量轮询作业进度，直至 completed/failed
+        # 阶段 2：在 Python 中运行 PinBridge 自研双层障碍感知 A* 引擎直布 ~50% 关键网络
+        raw_pads = prep_ret.get("pads") or []
+        bounds = prep_ret.get("boardBoundsMil")
+        pb_segs_dicts: list[dict[str, Any]] = []
+        pb_vias_dicts: list[dict[str, Any]] = []
+        pb_routed_nets: list[str] = []
+        pb_fallback_nets: list[str] = []
+
+        if hybrid_ratio > 0.0 and raw_pads and isinstance(bounds, list) and len(bounds) == 4:
+            pad_objs = [PadInfo(**p) for p in raw_pads]
+            pad_counts_real: dict[str, int] = {}
+            for po in pad_objs:
+                if po.net:
+                    pad_counts_real[po.net] = pad_counts_real.get(po.net, 0) + 1
+
+            cand_pool, target_quota, all_routable_real = select_hybrid_target_nets(
+                net_classes=net_classes,
+                diff_pairs=diff_pairs,
+                pad_counts_by_net=pad_counts_real,
+                hybrid_ratio=hybrid_ratio,
+            )
+            astar = DeterministicPcbAStarRouter(
+                pads=pad_objs,
+                board_bounds_mil=(float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3])),
+            )
+            astar_out = astar.route_selected_nets(cand_pool, target_routed_count=target_quota)
+            pb_routed_nets = list(astar_out.routed_nets)
+            pb_fallback_nets = list(astar_out.fallback_nets)
+            pb_segs_dicts = [asdict(s) for s in astar_out.segments]
+            pb_vias_dicts = [asdict(v) for v in astar_out.vias]
+            result.pinbridge_routed_nets = pb_routed_nets
+            result.pinbridge_routed_segments = len(pb_segs_dicts)
+            result.pinbridge_routed_vias = len(pb_vias_dicts)
+            result.pinbridge_fallback_nets = pb_fallback_nets
+            pb_routed_set = set(pb_routed_nets)
+            result.eda_auto_routed_nets = [n for n in all_routable_real if n not in pb_routed_set]
+        else:
+            result.pinbridge_routed_nets = []
+            result.pinbridge_routed_segments = 0
+            result.pinbridge_routed_vias = 0
+
+        # 若自研引擎成功直布了关键网络，则通知嘉立创引擎保留已锁定铜皮并跳过已布网络
+        keep_existing = len(pb_segs_dicts) > 0
+        if keep_existing:
+            engine_cfg["keepExisting"] = True
+            engine_cfg["skipNets"] = list(pb_routed_nets)
+            engine_cfg["clusterTries"] = 1
+
+        # 阶段 2.5：将我方锁定走线/过孔写入画布，并启动嘉立创极速引擎协同布完剩余 ~50% 网络
+        start_js = _build_lceda_commit_hybrid_and_start_eda_js(
+            segments=pb_segs_dicts,
+            vias=pb_vias_dicts,
+            engine_config=engine_cfg,
+            keep_existing=keep_existing,
+        )
+        start_ret = bridge.invoke_js(session_id, start_js, timeout_ms=60000) or {}
+        job_id = str(start_ret.get("jobId") or "")
+
+        # 阶段 3：从 Python 侧轻量轮询作业进度，直至 completed/failed
         final_state = "timeout"
         if job_id:
             poll_js = f"return await eda.pcb_Document.getAutoJobStatus({json.dumps(job_id)});"
@@ -676,7 +838,7 @@ def run_pcb_auto_route(
             final_state = "completed"
         result.auto_route_status = final_state
 
-        # 阶段 3：重建覆铜、保存、读回线宽分布审计并复检 PCB DRC
+        # 阶段 4：重建覆铜、保存、读回线宽分布审计并复检 PCB DRC
         fin_js = _build_lceda_route_finalize_js(
             net_classes_meta=[asdict(c) for c in net_classes],
             diff_pairs_meta=[asdict(d) for d in diff_pairs],

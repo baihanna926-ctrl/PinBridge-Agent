@@ -5,6 +5,11 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from pinbridge.eda.astar_router import (
+    DeterministicPcbAStarRouter,
+    PadInfo,
+    select_hybrid_target_nets,
+)
 from pinbridge.eda.eprj3_parser import parse_eprj3_project
 from pinbridge.eda.models import SemanticProject
 from pinbridge.eda.pcb_router import build_engine_config, classify_board_nets
@@ -81,6 +86,31 @@ class TestPcbRouterNetClasses(unittest.TestCase):
         cls_names = {c.name for c in classes}
         self.assertTrue({"POWER_MAIN", "GROUND", "CLOCK_CRYSTAL", "HIGH_SPEED_BUS", "SIGNAL_STD"}.issubset(cls_names))
         self.assertTrue(any(d.name == "USB_DIFF" for d in diff_pairs))
+
+    def test_hybrid_50_50_partition_and_obstacle_aware_astar(self) -> None:
+        # 构造带障碍焊盘的迷你双层板，验证 PinBridge 自研 A* 引擎绕障直布与 50/50 配额划分
+        pads = [
+            PadInfo("p1", "U1", "OSC_IN", 1, 100, 100, 8, 8, False, 100, 100, 2),
+            PadInfo("p2", "Y1", "OSC_IN", 1, 300, 100, 8, 8, False, 300, 100, 2),
+            # 在 (200, 100) 放置一颗正挡在 OSC_IN 直线上的异网障碍焊盘
+            PadInfo("p_obs", "R9", "OTHER", 1, 200, 100, 15, 15, False, 200, 100, 2),
+            PadInfo("p3", "U1", "SPI1_SCK", 1, 100, 200, 8, 8, False, 100, 200, 2),
+            PadInfo("p4", "U2", "SPI1_SCK", 1, 300, 200, 8, 8, False, 300, 200, 2),
+        ]
+        router = DeterministicPcbAStarRouter(pads=pads, board_bounds_mil=(0, 0, 400, 300))
+        out = router.route_selected_nets(
+            [
+                ("OSC_IN", "CLOCK_CRYSTAL", 8.0, 8.0, True),
+                ("SPI1_SCK", "HIGH_SPEED_BUS", 8.0, 7.0, False),
+            ],
+            target_routed_count=2,
+        )
+        self.assertEqual(out.routed_nets, ["OSC_IN", "SPI1_SCK"])
+        self.assertEqual(out.fallback_nets, [])
+        self.assertGreaterEqual(len(out.segments), 4)
+        # OSC_IN 为时钟网络，top_only_prefer=True 应在顶层绕开 (200,100) 障碍焊盘且 0 过孔
+        self.assertTrue(out.net_stats["OSC_IN"]["top_only"])
+        self.assertEqual(out.net_stats["OSC_IN"]["vias"], 0)
 
 
 if __name__ == "__main__":
