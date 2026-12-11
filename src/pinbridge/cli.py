@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from pinbridge import __version__
+from pinbridge.agent import run_full_audit
 from pinbridge.datasheet import (
     DatasheetExtractError,
     extract_board_specs_from_eprj3,
@@ -267,6 +268,41 @@ def cmd_extract_ds(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    """运行跨芯片手册电气与热安全裕量定量审查（定量规则引擎 + 多模型 LLM 联合审计）。"""
+    try:
+        report = run_full_audit(
+            target_path=args.project,
+            mcu_designator=args.mcu,
+            datasheets_path=args.datasheets,
+            offline=args.offline,
+            model_override=args.model,
+            base_url_override=args.base_url,
+        )
+    except Eprj3ParseError as exc:
+        print(f"[ERROR] 工程解析失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".json":
+            out_path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            out_path.write_text(report.to_markdown(), encoding="utf-8")
+        print(f"[OK] 跨手册安全裕量审计报告已写入: {out_path}")
+
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(report.to_markdown())
+
+    counts = report.counts_by_severity()
+    if args.fail_on_error and (counts["CRITICAL"] > 0 or counts["ERROR"] > 0):
+        return 1
+    return 0
+
+
 def cmd_tidy(args: argparse.Namespace) -> int:
     """自动整理原理图过短引脚短线与网络标签/位号重叠，支持事务回滚与 DRC/网表零变更核验。"""
     try:
@@ -321,6 +357,7 @@ def cmd_route(args: argparse.Namespace) -> int:
             add_board_outline=(not args.no_outline),
             outline_margin_mm=args.margin_mm,
             add_gnd_pour=(not args.no_pour),
+            hybrid_ratio=args.hybrid_ratio,
             headless=(not args.gui),
             keep_open=args.keep_open,
         )
@@ -351,6 +388,22 @@ def cmd_route(args: argparse.Namespace) -> int:
                 f"保护带={dp.guard_mil:g}mil ({dp.impedance_note})"
             )
 
+    total_h_nets = len(res.pinbridge_routed_nets) + len(res.eda_auto_routed_nets)
+    pb_pct = (len(res.pinbridge_routed_nets) / total_h_nets * 100.0) if total_h_nets > 0 else 0.0
+    eda_pct = (len(res.eda_auto_routed_nets) / total_h_nets * 100.0) if total_h_nets > 0 else 0.0
+    print(f"\n[混合布线分工 (目标自研占比={res.hybrid_ratio_target*100:.0f}%)]")
+    print(
+        f"  - PinBridge 自研 A* 内核直布 (锁定铜皮): {len(res.pinbridge_routed_nets)}/{total_h_nets} 条网 ({pb_pct:.1f}%)"
+        + (f" [{res.pinbridge_routed_segments}段 / {res.pinbridge_routed_vias}过孔]" if not res.dry_run else "")
+    )
+    if res.pinbridge_routed_nets:
+        print(f"    网络清单: {', '.join(res.pinbridge_routed_nets)}")
+    print(f"  - 嘉立创极速内核协同补齐            : {len(res.eda_auto_routed_nets)}/{total_h_nets} 条网 ({eda_pct:.1f}%)")
+    if res.eda_auto_routed_nets:
+        print(f"    网络清单: {', '.join(res.eda_auto_routed_nets)}")
+    if res.pinbridge_fallback_nets:
+        print(f"  - 拥挤让渡回退至嘉立创引擎          : {', '.join(res.pinbridge_fallback_nets)}")
+
     if not res.dry_run:
         print("\n[实机布线与 DRC 核验结果]")
         print(f"  布线状态   : {res.auto_route_status}")
@@ -361,6 +414,9 @@ def cmd_route(args: argparse.Namespace) -> int:
         print(f"  走线段/过孔: {res.total_tracks} 段走线 / {res.total_vias} 个过孔 / 覆铜 {res.pours_rebuilt} 处")
         print(f"  剩余未布飞线: {res.remaining_ratlines}")
         print(f"  PCB DRC    : passed={res.pcb_drc_passed}, violations={res.pcb_drc_violation_count}")
+        if res.pcb_drc_sample:
+            for item in res.pcb_drc_sample[:3]:
+                print(f"    DRC 详情: {json.dumps(item, ensure_ascii=False)[:180]}")
         if res.width_audit:
             print("\n[布线后实际线宽回读审计]")
             for wa in res.width_audit:
@@ -414,6 +470,21 @@ def build_parser() -> argparse.ArgumentParser:
     ds_parser.add_argument("-o", "--output", help="将抽取的规格书 JSON 保存到文件")
     ds_parser.set_defaults(func=cmd_extract_ds)
 
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="执行跨芯片手册电气/热安全裕量定量审查与多模型联合审计",
+    )
+    audit_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    audit_parser.add_argument("--mcu", help="指定主控 MCU 位号（默认自动识别）")
+    audit_parser.add_argument("--datasheets", help="可选：外部芯片手册 (.pdf/.md/.txt/.json) 文件或目录路径")
+    audit_parser.add_argument("--offline", action="store_true", help="仅运行跨手册确定性定量引擎，不调用大模型")
+    audit_parser.add_argument("--model", help="覆盖 .env 中的 LLM_MODEL（支持多模型横向验证）")
+    audit_parser.add_argument("--base-url", help="覆盖 .env 中的 LLM_BASE_URL")
+    audit_parser.add_argument("--json", action="store_true", help="向标准输出打印结构化 JSON 报告")
+    audit_parser.add_argument("--fail-on-error", action="store_true", help="用于 CI：存在 CRITICAL/ERROR 时返回非零退出码")
+    audit_parser.add_argument("-o", "--output", help="保存报告路径（.md 输出 Markdown，.json 输出 JSON）")
+    audit_parser.set_defaults(func=cmd_audit)
+
     tidy_parser = subparsers.add_parser(
         "tidy",
         help="原理图防重叠自动整理（拉长短引脚线、重排网络标签与元件标注，并校验 DRC 与网表零变更）",
@@ -436,11 +507,11 @@ def build_parser() -> argparse.ArgumentParser:
     route_parser.add_argument("--no-outline", action="store_true", help="跳过自动生成/更新板框")
     route_parser.add_argument("--no-pour", action="store_true", help="跳过自动 GND 覆铜")
     route_parser.add_argument("--margin-mm", type=float, default=8.0, help="自动板框距外围器件边距 (mm，默认 8.0)")
+    route_parser.add_argument("--hybrid-ratio", type=float, default=0.5, help="PinBridge 自研 A* 直布关键网络比例 (0.0~0.85，默认 0.5 即 5/5 混合)")
     route_parser.add_argument("--gui", action="store_true", help="可见窗口模式执行")
     route_parser.add_argument("--keep-open", action="store_true", help="布线完成后保持嘉立创 EDA 窗口打开以便查看")
     route_parser.add_argument("--json", action="store_true", help="输出 JSON")
     route_parser.set_defaults(func=cmd_route)
-
 
     return parser
 

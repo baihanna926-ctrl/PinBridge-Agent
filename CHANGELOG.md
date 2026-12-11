@@ -4,7 +4,19 @@
 
 ## [Unreleased]
 
-### 2026-12-08 — 完成模块 A3（通用芯片手册 Datasheet 动态规格抽取引擎）
+### 2026-12-11 — 完成模块 A4（跨芯片手册电气与热安全裕量审查引擎）与 Case 2 真实工程
+- 新增 `src/pinbridge/rules/`（`mcu_db.py`、`engine.py`）与 `src/pinbridge/agent/auditor.py`，解锁 `pinbridge audit` 命令：
+  - 支持多器件手册联合定量核算：LDO 满载结温与 $25^\circ\text{C}/55^\circ\text{C}$ 安全持续电流热降额、压差裕量、芯片供电过压/欠压、5V-FT 耐压倒灌、跨压逻辑 $V_{IH}$ 门限欠压（精准排除无源 Type-C 接插件误报）、ESP32-S3 Octal PSRAM/Strapping 冲突及悬空未标 NC 检查；
+  - 支持 `--offline` 纯确定性零误报模式，以及叠加多厂商大模型混合深度审计。
+- 新增 **Case 2 真实工程**（`examples/02_multirail_iot_audit/`：`ESP32-S3-WROOM-1-N16R8` + `ME6211` + 5V `AT24C02` + `LSM6DS3TR-C`，18 器件、124/124 焊盘网络 100% 匹配，0 误报精准检出 5 类埋设硬伤）。
+- 新增单元测试 `tests/test_cross_datasheet_audit.py`，同步更新 `ACCEPTANCE.md`（标记 `A4 ✅`、`Case 1 ✅`、`Case 2 ✅`）。
+
+### 2026-12-09 — 升级 PCB 50/50 混合布线架构（自研双层障碍感知 A* + 嘉立创极速引擎协同）
+- 新增 `src/pinbridge/eda/astar_router.py`：基于 `5 mil` 精密网格、H-V 正交分层纪律（顶层横向/底层纵向）、多引脚 IC 门前扇出走廊保护与 `0.5mm` 细间距焊盘径向直出的自研障碍感知 A* 布线器。
+- 升级 `src/pinbridge/eda/pcb_router.py` 与 `pinbridge route --hybrid-ratio 0.5`：支持按工程关键度 5/5 切分网络，自研内核锁定直布 ~50% 核心网络（时钟晶振/高速总线/控制/关键电源）并由嘉立创引擎保留锁定铜皮协同补齐其余网络与底层覆铜，同时附全量实测线宽回读审计。
+- 在 Case 1 上实机验证 50/50 混合布线（10/23 关键网自研直布 105 段锁定铜皮 + 13/23 嘉立创协同补齐，0 未布飞线，6/6 线宽分级全部 PASS），新增 A* 绕障单元测试 `tests/test_pcb_router_rules.py`。
+
+### 2026-12-08 — 完成模块 A3（通用芯片手册 Datasheet 动态规格抽取引擎）与原理图/PCB 防碰撞整理
 - 新增 `src/pinbridge/llm.py`：轻量级零外部依赖 OpenAI 兼容多模型客户端，支持耗时与 Token 统计及平滑降级。
 - 新增 `src/pinbridge/datasheet/`（`models.py`、`pdf_reader.py`、`extractor.py`），解锁 `pinbridge extract-ds` 命令：
   - 支持多后端 PDF/文本芯片手册读取（`pymupdf` / `pdfplumber` / `pypdf` / 内置 FlateDecode 兜底）及高价值章节页码智能切片，避免百页手册撑爆大模型上下文；

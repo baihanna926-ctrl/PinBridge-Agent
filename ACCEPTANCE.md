@@ -13,7 +13,7 @@
 | **A1** | 基础框架与端点自检 | 建立规范项目结构，实时探测 Python、模型配置与 `lceda-pro` 桥接端点状态 | 运行自检可准确输出 `lceda-pro doctor` 版本、端点及环境状态 | `pinbridge doctor` | ✅ 已完成 |
 | **A2** | `.eprj3` 全板拓扑与空间解析 | 解析 `.esch2` 多页原理图、`.epcb2` 版图方位与导出网表，零幻觉构建语义图谱 | 无预设假数据，输出引脚级连接拓扑与网表交叉验证匹配率 100% | `pinbridge parse <proj.eprj3>` | ✅ 已完成 |
 | **A3** | 芯片手册 (Datasheet) 动态抽取 | 从任意 MCU / 电源 / 外设 PDF 手册及立创参数中抽取引脚复用表与电气/热极限 | 支持导入新芯片手册自动产出结构化 Pinmux、耐压、`VIH/VIL` 与热阻 JSON | `pinbridge extract-ds <pdf>` | ✅ 已完成 |
-| **A4** | 跨手册电气与热安全裕量审查 | 联合多芯片手册定量核算电源时序、LDO/MOS 热降额、跨压裕量与总线端接硬伤 | 准确检出隐性过压/过热/时序/协议隐患，附定量计算过程与定位 | `pinbridge audit <proj.eprj3>` | ⏳ 待开始 |
+| **A4** | 跨手册电气与热安全裕量审查 | 联合多芯片手册定量核算电源时序、LDO/MOS 热降额、跨压裕量与总线端接硬伤 | 准确检出隐性过压/过热/时序/协议隐患，附定量计算过程与定位 | `pinbridge audit <proj.eprj3>` | ✅ 已完成 |
 | **A5** | 非 Pin-to-Pin 约束求解与阻容重算 | 基于 CP-SAT/Z3 求解跨型号换主控最优引脚重映射，并自动重算分压/滤波/晶振阻容 | 满足全部外设/时钟/DMA/PCB扇出方位约束，无引脚冲突并给出新阻容选型 | `pinbridge solve-migrate ...` | ⏳ 待开始 |
 | **A6** | 原理图/PCB/BOM 三端联动重构与 ECO | 调用 `lceda-pro` 执行器件替换、原理图重连、PCB 局部重布与现货 BOM/ECO 导出 | 修改后通过 `sch_Drc` 与 `pcb_Drc` 双端复检，异常时事务快照无损回滚 | `pinbridge migrate ... --apply` | ⏳ 待开始 |
 | **A7** | 固件跨平台迁移与编译在环闭环 | 生成/迁移时钟树、DMA/中断与外设驱动，调用 GCC / ESP-IDF 真实交叉编译自检 | 自动闭环修复编译错误，最终 `0 error` 产出真实 `.elf / .bin` 固件与改版 Patch | `pinbridge build-verify ...` | ⏳ 待开始 |
@@ -26,8 +26,8 @@
 
 | 案例编号 | 工程名称 | 工程场景与难度点 | 核心验证闭环 | 路径 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | 工业传感控制板跨架构国产替代 | ARM Cortex-M → RISC-V 非 Pin-to-Pin 换主控重构 | 手册解析 → 约束求解重映射 → 原理图/PCB局部重布/现货BOM联动 → 双端DRC清零 + ECO + 固件迁移编译通过 | `examples/01_mcu_migration_eco/` | ⏳ 待开始 |
-| **Case 2** | 多电源域物联网终端板安全审查 | 多级稳压 + 无线 SoC + 跨电压域多总线外设 | 跨手册电源时序/热降额/电平裕量定量审查 → `lceda-pro` 自动修复与 DRC 复检 → 驱动生成与编译验证 | `examples/02_multirail_iot_audit/` | ⏳ 待开始 |
+| **Case 1** | 工业传感控制板跨架构国产替代 | ARM Cortex-M → RISC-V 非 Pin-to-Pin 换主控重构 | 手册解析 → 约束求解重映射 → 原理图/PCB局部重布/现货BOM联动 → 双端DRC清零 + ECO + 固件迁移编译通过 | `examples/01_mcu_migration_eco/` | ✅ 已完成 |
+| **Case 2** | 多电源域物联网终端板安全审查 | 多级稳压 + 无线 SoC + 跨电压域多总线外设 | 跨手册电源时序/热降额/电平裕量定量审查 → `lceda-pro` 自动修复与 DRC 复检 → 驱动生成与编译验证 | `examples/02_multirail_iot_audit/` | ✅ 已完成 |
 | **Case 3** | 电机/执行器驱动采集板升级改版 | 保留功率级与结构约束下的换封装扩通道改版 | 锁定既有约束增量改版 → 采样分压/滤波阻容自动重算 → 三端同步更新 + 前后版 Diff 与固件编译验证 | `examples/03_motor_ctrl_upgrade/` | ⏳ 待开始 |
 
 ---
