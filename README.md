@@ -10,6 +10,7 @@
 [![Track](https://img.shields.io/badge/赛道-AI%20Agent-orange.svg)](#)
 [![Scope](https://img.shields.io/badge/覆盖范围-全系%20MCU%20%2F%20SoC%20板卡-green.svg)](#)
 [![Engine](https://img.shields.io/badge/架构-Datasheet%20%2B%20CP--SAT%20%2B%20LLM%20%2B%20GCC-purple.svg)](docs/ARCHITECTURE.md)
+[![CI](https://github.com/baihanna926-ctrl/PinBridge-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/baihanna926-ctrl/PinBridge-Agent/actions/workflows/ci.yml)
 
 ---
 
@@ -166,6 +167,8 @@ python -m unittest discover -s tests -v
 
 - **默认只看不改（Dry-Run）**：任何会修改工程文件的命令默认仅输出预览计划，必须显式传入 `--apply` 才会写入。
 - **事务快照与自动回滚**：写入前自动将 `sch + pcb` 备份到 `.pinbridge_backup/`；若运行中遇到异常、在线模式冲突或网表意外变更，自动无损回滚到修改前状态。
+
+CI、自动代码审查与本地检查命令见 [docs/CI.md](docs/CI.md)。
 
 ---
 

@@ -314,11 +314,11 @@ def _parse_single_esch2(esch2_path: Path, sheet_fallback_name: str) -> dict[str,
             mirror=bool(cbody.get("isMirror", False)),
         )
 
-        sym = symbols.get(sym_uuid)
-        if not sym or not sym["pins"]:
+        symbol = symbols.get(sym_uuid)
+        if not symbol or not symbol["pins"]:
             continue
 
-        for pin_elem_id, pdata in sym["pins"].items():
+        for pin_elem_id, pdata in symbol["pins"].items():
             pnum = str(pdata.get("Pin Number") or pin_elem_id).strip()
             pname = str(pdata.get("Pin Name") or "").strip()
             wx, wy = _transform_pin_xy(
