@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 2026-12-14 — 消除 PCB 90° 直角走线（45° 倒角升级）& 完成模块 A5（非 Pin-to-Pin 换主控约束求解与阻容重算）
+- **PCB 工程走线规范升级**：升级 `src/pinbridge/eda/astar_router.py`，新增焊盘径向 45° 八向狗腿线出口、逃逸射线异网走线碰撞拦截与带障碍栅格安全校验的同层 45° 倒角后处理；新增 `count_right_angle_bends()` 及 `tests/test_pcb_router_rules.py` 零直角断言，并在 Case 1 工程实机复跑验证 PinBridge 自研锁定走线 **0 处 90° 直角拐点**、0 飞线、6/6 分级线宽审计 PASS。
+- **完成模块 A5（非 Pin-to-Pin 主控迁移约束求解器）**：新增 `src/pinbridge/solver/`（`target_catalog.py`、`passives_calc.py`、`pinmux_solver.py`）与 `tests/test_pinmux_solver.py`，解锁 `pinbridge solve-migrate` 命令：
+  - 支持基于 MRV 分支定界（Branch-and-Bound）的精确外设实例一致约束求解与 PCB 八向空间扇出优化，内置 `STM32F103C8T6` / `CH32V203C8T6` / `STM32F407VET6` / `ESP32-S3-WROOM-1-N16R8`（支持 `--target-spec` 任意扩展）；
+  - 自动按 E24 工业标准重算晶振负载电容、分压电阻、RC 低通滤波、ESP32-S3 `EN` 复位延时电路与跨压电平转换需求；
+  - 面对引脚/外设不足的目标芯片（如 `TINY8-UNSAT`）确定性返回 `UNSAT` 与结构化硬件冲突清单，拒绝大模型幻觉乱分脚。
+- 同步更新 `ACCEPTANCE.md`（标记 `A5 ✅`）与 `examples/README.md`。
+
 ### 2026-12-11 — 完成模块 A4（跨芯片手册电气与热安全裕量审查引擎）与 Case 2 真实工程
 - 新增 `src/pinbridge/rules/`（`mcu_db.py`、`engine.py`）与 `src/pinbridge/agent/auditor.py`，解锁 `pinbridge audit` 命令：
   - 支持多器件手册联合定量核算：LDO 满载结温与 $25^\circ\text{C}/55^\circ\text{C}$ 安全持续电流热降额、压差裕量、芯片供电过压/欠压、5V-FT 耐压倒灌、跨压逻辑 $V_{IH}$ 门限欠压（精准排除无源 Type-C 接插件误报）、ESP32-S3 Octal PSRAM/Strapping 冲突及悬空未标 NC 检查；

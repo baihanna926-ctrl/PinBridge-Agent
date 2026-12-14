@@ -21,6 +21,7 @@ from pinbridge.eda.bridge import LcedaCliError
 from pinbridge.eda.eprj3_parser import Eprj3ParseError, parse_eprj3_project
 from pinbridge.eda.pcb_router import run_pcb_auto_route
 from pinbridge.eda.tidy import run_schematic_tidy
+from pinbridge.solver import list_builtin_targets, solve_mcu_migration
 
 DEFAULT_WIN_LCEDA_PATHS = (
     Path("C:/Program Files/lceda-pro/lceda-pro.exe"),
@@ -303,6 +304,36 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_solve_migrate(args: argparse.Namespace) -> int:
+    """运行非 Pin-to-Pin 跨平台换主控引脚约束求解与外围阻容重算，输出工程变更单 (ECO)。"""
+    try:
+        plan = solve_mcu_migration(
+            source_eprj3=args.project,
+            target_mcu=args.to_mcu,
+            target_spec_path=args.target_spec,
+            mcu_designator=args.mcu,
+        )
+    except (Eprj3ParseError, DatasheetExtractError, ValueError) as exc:
+        print(f"[ERROR] 主控迁移求解失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".json":
+            out_path.write_text(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            out_path.write_text(plan.to_markdown(), encoding="utf-8")
+        print(f"[OK] 主控迁移 ECO 草案已写入: {out_path}")
+
+    if args.json:
+        print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(plan.to_markdown())
+
+    return 0 if plan.feasible else 1
+
+
 def cmd_tidy(args: argparse.Namespace) -> int:
     """自动整理原理图过短引脚短线与网络标签/位号重叠，支持事务回滚与 DRC/网表零变更核验。"""
     try:
@@ -484,6 +515,22 @@ def build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument("--fail-on-error", action="store_true", help="用于 CI：存在 CRITICAL/ERROR 时返回非零退出码")
     audit_parser.add_argument("-o", "--output", help="保存报告路径（.md 输出 Markdown，.json 输出 JSON）")
     audit_parser.set_defaults(func=cmd_audit)
+
+    mig_parser = subparsers.add_parser(
+        "solve-migrate",
+        help="非 Pin-to-Pin 跨型号/跨架构换主控引脚约束求解与外围阻容重算",
+    )
+    mig_parser.add_argument("project", help="源 .eprj3 文件路径或工程根目录路径")
+    mig_parser.add_argument(
+        "--to-mcu",
+        required=True,
+        help=f"目标新主控型号（内置支持: {', '.join(list_builtin_targets())}，或配合 --target-spec 任意扩展）",
+    )
+    mig_parser.add_argument("--target-spec", help="可选：由 extract-ds 抽取的目标芯片规格 JSON 或手册文件路径")
+    mig_parser.add_argument("--mcu", help="指定源工程主控 MCU 位号（默认自动识别）")
+    mig_parser.add_argument("--json", action="store_true", help="输出结构化 JSON 迁移方案")
+    mig_parser.add_argument("-o", "--output", help="保存 ECO 变更单路径（.md 或 .json）")
+    mig_parser.set_defaults(func=cmd_solve_migrate)
 
     tidy_parser = subparsers.add_parser(
         "tidy",
