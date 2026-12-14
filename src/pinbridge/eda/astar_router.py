@@ -226,15 +226,26 @@ class DeterministicPcbAStarRouter:
             else:
                 mark_rect(occ_bot, p.x - rx, p.y - ry, p.x + rx, p.y + ry)
 
-        # 2. 屏蔽已提交的非当前网络走线
+        # 2. 屏蔽已提交的非当前网络走线（支持 45° 斜线精确包络标记，避免用外接矩形浪费相邻通道）
         for seg in self.committed_segments:
             if seg.net == active_net:
                 continue
             inflate = (seg.width_mil / 2.0) + half_w + safe_clr
-            sx1, sx2 = (seg.x1, seg.x2) if seg.x1 <= seg.x2 else (seg.x2, seg.x1)
-            sy1, sy2 = (seg.y1, seg.y2) if seg.y1 <= seg.y2 else (seg.y2, seg.y1)
             target_grid = occ_top if seg.layer_id == 1 else occ_bot
-            mark_rect(target_grid, sx1 - inflate, sy1 - inflate, sx2 + inflate, sy2 + inflate)
+            dx_s = seg.x2 - seg.x1
+            dy_s = seg.y2 - seg.y1
+            if abs(dx_s) < 0.1 or abs(dy_s) < 0.1:
+                sx1, sx2 = (seg.x1, seg.x2) if seg.x1 <= seg.x2 else (seg.x2, seg.x1)
+                sy1, sy2 = (seg.y1, seg.y2) if seg.y1 <= seg.y2 else (seg.y2, seg.y1)
+                mark_rect(target_grid, sx1 - inflate, sy1 - inflate, sx2 + inflate, sy2 + inflate)
+            else:
+                seg_len = math.hypot(dx_s, dy_s)
+                steps = max(2, int(math.ceil(seg_len / 4.0)))
+                for st in range(steps + 1):
+                    t = st / steps
+                    px = seg.x1 + dx_s * t
+                    py = seg.y1 + dy_s * t
+                    mark_rect(target_grid, px - inflate, py - inflate, px + inflate, py + inflate)
 
         # 3. 屏蔽已提交的非当前网络过孔（双层屏蔽）
         for v in self.committed_vias:
@@ -245,6 +256,40 @@ class DeterministicPcbAStarRouter:
             mark_rect(occ_bot, v.x - vr, v.y - vr, v.x + vr, v.y + vr)
 
         return occ_top, occ_bot
+
+    def _ray_hits_committed_track(
+        self,
+        layer_id: int,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        active_net: str,
+        min_clr_mil: float = 12.0,
+    ) -> bool:
+        """检查焊盘径向逃逸线段 (x1,y1)->(x2,y2) 是否与已提交异网同层走线冲突。"""
+        dist = math.hypot(x2 - x1, y2 - y1)
+        steps = max(2, int(math.ceil(dist / 5.0)))
+        for seg in self.committed_segments:
+            if seg.layer_id != layer_id or seg.net == active_net:
+                continue
+            sx1, sy1, sx2, sy2 = seg.x1, seg.y1, seg.x2, seg.y2
+            thr = (seg.width_mil / 2.0) + min_clr_mil
+            if max(x1, x2) + thr < min(sx1, sx2) or max(sx1, sx2) + thr < min(x1, x2):
+                continue
+            if max(y1, y2) + thr < min(sy1, sy2) or max(sy1, sy2) + thr < min(y1, y2):
+                continue
+            sdx, sdy = sx2 - sx1, sy2 - sy1
+            sl2 = sdx * sdx + sdy * sdy
+            for i in range(1, steps + 1):
+                t = i / steps
+                px = x1 + (x2 - x1) * t
+                py = y1 + (y2 - y1) * t
+                u = 0.0 if sl2 < 1e-6 else max(0.0, min(1.0, ((px - sx1) * sdx + (py - sy1) * sdy) / sl2))
+                qx, qy = sx1 + sdx * u, sy1 + sdy * u
+                if math.hypot(px - qx, py - qy) < thr:
+                    return True
+        return False
 
     def _compute_pad_escape(
         self,
@@ -295,10 +340,18 @@ class DeterministicPcbAStarRouter:
         nx = self.nx
         for layer_idx in pref_layers:
             grid = occ[layer_idx]
+            layer_id = 1 if layer_idx == 0 else 2
             for ox, oy in candidate_offsets:
-                gx, gy = self._to_grid(pad.x + ox, pad.y + oy)
-                if grid[gy * nx + gx] == 0:
-                    return (gx, gy, layer_idx)
+                tx, ty = pad.x + ox, pad.y + oy
+                gx, gy = self._to_grid(tx, ty)
+                if grid[gy * nx + gx] != 0:
+                    continue
+                # 仅检查径向逃逸线段是否穿越已提交异网同层走线，避免被相邻未布焊盘软走廊误拦截
+                if math.hypot(ox, oy) > 2.0 and self._ray_hits_committed_track(
+                    layer_id, pad.x, pad.y, tx, ty, pad.net, min_clr_mil=11.0
+                ):
+                    continue
+                return (gx, gy, layer_idx)
         return None
 
     def _can_place_via(
@@ -404,6 +457,165 @@ class DeterministicPcbAStarRouter:
 
         return None
 
+    def _segment_grid_clear(
+        self,
+        grid: bytearray,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+    ) -> bool:
+        """检查 (x1,y1)->(x2,y2) 沿线采样网格点是否全部空闲（栅格本身已含线宽+安全间距膨胀）。"""
+        dist = math.hypot(x2 - x1, y2 - y1)
+        steps = max(3, int(math.ceil(dist / 2.0)))
+        nx, ny = self.nx, self.ny
+        for i in range(steps + 1):
+            t = i / steps
+            gx, gy = self._to_grid(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+            if not (0 <= gx < nx and 0 <= gy < ny) or grid[gy * nx + gx]:
+                return False
+        return True
+
+    @staticmethod
+    def _dogleg_45(
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        prefer_exit_first: bool = True,
+    ) -> list[tuple[float, float]]:
+        """将任意两点起终点连接拆为无直角的 45° 八向折线（返回中间与终点序列）。"""
+        dx = x2 - x1
+        dy = y2 - y1
+        adx, ady = abs(dx), abs(dy)
+        if adx < 0.2 or ady < 0.2 or abs(adx - ady) < 0.2:
+            return [(round(x2, 2), round(y2, 2))]
+        diag = min(adx, ady)
+        sx = 1.0 if dx > 0 else -1.0
+        sy = 1.0 if dy > 0 else -1.0
+        if prefer_exit_first:
+            # 先沿较长轴直出焊盘，再 45° 斜切到目标点（避免焊盘出口 90° 拐角）
+            if adx > ady:
+                mid = (round(x1 + sx * (adx - diag), 2), round(y1, 2))
+            else:
+                mid = (round(x1, 2), round(y1 + sy * (ady - diag), 2))
+        else:
+            # 先 45° 斜切，再沿较长轴直入焊盘中心
+            if adx > ady:
+                mid = (round(x1 + sx * diag, 2), round(y2, 2))
+            else:
+                mid = (round(x2, 2), round(y1 + sy * diag, 2))
+        return [mid, (round(x2, 2), round(y2, 2))]
+
+    def _chamfer_same_layer_corners(
+        self,
+        segs: list[RoutedSegment],
+        occ_top: bytearray | None,
+        occ_bot: bytearray | None,
+    ) -> list[RoutedSegment]:
+        """对同层连续走线的所有 90° 直角拐点执行安全碰撞校验的 45° 倒角（消除直角与酸阱）。"""
+        if len(segs) < 2:
+            return segs
+
+        # 1. 先拆分为同层连通子链，每条子链表示为 [(x, y), ...] 与对应段宽
+        out: list[RoutedSegment] = []
+        i = 0
+        n = len(segs)
+        while i < n:
+            layer_id = segs[i].layer_id
+            net = segs[i].net
+            pts: list[tuple[float, float]] = [(segs[i].x1, segs[i].y1), (segs[i].x2, segs[i].y2)]
+            widths: list[float] = [segs[i].width_mil]
+            j = i + 1
+            while j < n and segs[j].layer_id == layer_id and segs[j].net == net:
+                if math.hypot(segs[j].x1 - pts[-1][0], segs[j].y1 - pts[-1][1]) <= 0.35:
+                    pts.append((segs[j].x2, segs[j].y2))
+                    widths.append(segs[j].width_mil)
+                    j += 1
+                else:
+                    break
+
+            # 2. 合并链内共线同向冗余点
+            merged_pts: list[tuple[float, float]] = [pts[0]]
+            merged_w: list[float] = []
+            for k in range(1, len(pts)):
+                w_cur = widths[k - 1]
+                if len(merged_pts) >= 2:
+                    ax, ay = merged_pts[-2]
+                    bx, by = merged_pts[-1]
+                    cx, cy = pts[k]
+                    v1x, v1y = bx - ax, by - ay
+                    v2x, v2y = cx - bx, cy - by
+                    l1 = math.hypot(v1x, v1y)
+                    l2 = math.hypot(v2x, v2y)
+                    if l1 > 1e-3 and l2 > 1e-3:
+                        cos_a = (v1x * v2x + v1y * v2y) / (l1 * l2)
+                        if cos_a > 0.998 and abs(merged_w[-1] - w_cur) < 0.1:
+                            merged_pts[-1] = pts[k]
+                            continue
+                merged_pts.append(pts[k])
+                merged_w.append(w_cur)
+
+            # 3. 对链内所有夹角接近 90°（cos < 0.25）的拐点施加 45° 倒角
+            grid = occ_top if layer_id == 1 else occ_bot
+            chamfered_pts: list[tuple[float, float]] = [merged_pts[0]]
+            chamfered_w: list[float] = []
+            m = len(merged_pts)
+            for k in range(1, m - 1):
+                ax, ay = chamfered_pts[-1]
+                bx, by = merged_pts[k]
+                cx, cy = merged_pts[k + 1]
+                v1x, v1y = bx - ax, by - ay
+                v2x, v2y = cx - bx, cy - by
+                l1 = math.hypot(v1x, v1y)
+                l2 = math.hypot(v2x, v2y)
+                w_in = merged_w[k - 1]
+                w_out = merged_w[k]
+                if l1 < 0.4 or l2 < 0.4:
+                    chamfered_pts.append((bx, by))
+                    chamfered_w.append(w_in)
+                    continue
+                u1x, u1y = v1x / l1, v1y / l1
+                u2x, u2y = v2x / l2, v2y / l2
+                cos_turn = u1x * u2x + u1y * u2y
+                # 仅当转角接近直角或锐角（转弯角度 >= 75° -> cos_turn <= 0.26）时倒角
+                if cos_turn <= 0.26:
+                    max_d = min(25.0, l1 * 0.42, l2 * 0.42)
+                    placed = False
+                    for ratio in (1.0, 0.72, 0.48, 0.30, 0.18):
+                        d = round(max_d * ratio, 2)
+                        if d < 1.5:
+                            continue
+                        b1 = (round(bx - u1x * d, 2), round(by - u1y * d, 2))
+                        b2 = (round(bx + u2x * d, 2), round(by + u2y * d, 2))
+                        # 严格通过障碍栅格校验时才应用 45° 斜切，杜绝引发任何间距 DRC 违规
+                        if grid is None or self._segment_grid_clear(grid, b1[0], b1[1], b2[0], b2[1]):
+                            chamfered_pts.append(b1)
+                            chamfered_w.append(w_in)
+                            chamfered_pts.append(b2)
+                            chamfered_w.append(min(w_in, w_out))
+                            placed = True
+                            break
+                    if not placed:
+                        chamfered_pts.append((bx, by))
+                        chamfered_w.append(w_in)
+                else:
+                    chamfered_pts.append((bx, by))
+                    chamfered_w.append(w_in)
+
+            chamfered_pts.append(merged_pts[-1])
+            chamfered_w.append(merged_w[-1])
+
+            for k in range(len(chamfered_pts) - 1):
+                p_a = chamfered_pts[k]
+                p_b = chamfered_pts[k + 1]
+                if math.hypot(p_b[0] - p_a[0], p_b[1] - p_a[1]) > 0.15:
+                    out.append(RoutedSegment(net, layer_id, p_a[0], p_a[1], p_b[0], p_b[1], chamfered_w[k]))
+
+            i = j
+
+        return out
+
     def _path_to_primitives(
         self,
         net: str,
@@ -411,26 +623,26 @@ class DeterministicPcbAStarRouter:
         p_start: PadInfo,
         p_goal: PadInfo,
         path: list[tuple[int, int, int]],
+        occ_top: bytearray | None = None,
+        occ_bot: bytearray | None = None,
     ) -> tuple[list[RoutedSegment], list[RoutedVia]]:
-        """将网格路径合并为最简直线段与过孔，并自动补齐两端焊盘中心精确接驳线。"""
+        """将网格路径合并为无直角的 45° 倒角走线段与过孔，并自动补齐两端焊盘中心精确接驳线。"""
         segs: list[RoutedSegment] = []
         vias: list[RoutedVia] = []
         if not path:
             return segs, vias
 
-        # 合并同层共线网格点（优先沿大位移轴径向直出焊盘，再在焊盘外侧完成微小网格对齐）
+        # 1. 起点焊盘中心 -> 首个扇出网格点（使用 45° 八向狗腿线，绝不产生直角）
         sx0, sy0 = self._to_world(path[0][0], path[0][1])
         first_layer = 1 if path[0][2] == 0 else 2
         if math.hypot(sx0 - p_start.x, sy0 - p_start.y) > 0.2:
-            if abs(sx0 - p_start.x) > 0.2 and abs(sy0 - p_start.y) > 0.2:
-                if abs(sy0 - p_start.y) >= abs(sx0 - p_start.x):
-                    segs.append(RoutedSegment(net, first_layer, p_start.x, p_start.y, p_start.x, sy0, min(width_mil, 8.0)))
-                    segs.append(RoutedSegment(net, first_layer, p_start.x, sy0, sx0, sy0, width_mil))
-                else:
-                    segs.append(RoutedSegment(net, first_layer, p_start.x, p_start.y, sx0, p_start.y, min(width_mil, 8.0)))
-                    segs.append(RoutedSegment(net, first_layer, sx0, p_start.y, sx0, sy0, width_mil))
-            else:
-                segs.append(RoutedSegment(net, first_layer, p_start.x, p_start.y, sx0, sy0, width_mil))
+            cur_x, cur_y = round(p_start.x, 2), round(p_start.y, 2)
+            pts_lead = self._dogleg_45(cur_x, cur_y, sx0, sy0, prefer_exit_first=True)
+            for idx_p, (nx_p, ny_p) in enumerate(pts_lead):
+                w_use = min(width_mil, 8.0) if (idx_p == 0 and len(pts_lead) > 1 and p_start.comp_pad_count >= 8) else width_mil
+                if math.hypot(nx_p - cur_x, ny_p - cur_y) > 0.15:
+                    segs.append(RoutedSegment(net, first_layer, cur_x, cur_y, nx_p, ny_p, w_use))
+                cur_x, cur_y = nx_p, ny_p
 
         run_start_x, run_start_y, run_layer = path[0]
         prev_x, prev_y, prev_layer = path[0]
@@ -466,19 +678,20 @@ class DeterministicPcbAStarRouter:
             wx2, wy2 = self._to_world(prev_x, prev_y)
             segs.append(RoutedSegment(net, 1 if run_layer == 0 else 2, wx1, wy1, wx2, wy2, width_mil))
 
+        # 2. 终点网格点 -> 目标焊盘中心（同样采用 45° 八向狗腿线）
         gx_end, gy_end = self._to_world(path[-1][0], path[-1][1])
         last_layer = 1 if path[-1][2] == 0 else 2
         if math.hypot(gx_end - p_goal.x, gy_end - p_goal.y) > 0.2:
-            if abs(gx_end - p_goal.x) > 0.2 and abs(gy_end - p_goal.y) > 0.2:
-                if abs(gy_end - p_goal.y) >= abs(gx_end - p_goal.x):
-                    segs.append(RoutedSegment(net, last_layer, gx_end, gy_end, p_goal.x, gy_end, width_mil))
-                    segs.append(RoutedSegment(net, last_layer, p_goal.x, gy_end, p_goal.x, p_goal.y, min(width_mil, 8.0)))
-                else:
-                    segs.append(RoutedSegment(net, last_layer, gx_end, gy_end, gx_end, p_goal.y, width_mil))
-                    segs.append(RoutedSegment(net, last_layer, gx_end, p_goal.y, p_goal.x, p_goal.y, min(width_mil, 8.0)))
-            else:
-                segs.append(RoutedSegment(net, last_layer, gx_end, gy_end, p_goal.x, p_goal.y, width_mil))
+            cur_x, cur_y = round(gx_end, 2), round(gy_end, 2)
+            pts_tail = self._dogleg_45(cur_x, cur_y, p_goal.x, p_goal.y, prefer_exit_first=False)
+            for idx_p, (nx_p, ny_p) in enumerate(pts_tail):
+                w_use = min(width_mil, 8.0) if (idx_p == len(pts_tail) - 1 and len(pts_tail) > 1 and p_goal.comp_pad_count >= 8) else width_mil
+                if math.hypot(nx_p - cur_x, ny_p - cur_y) > 0.15:
+                    segs.append(RoutedSegment(net, last_layer, cur_x, cur_y, nx_p, ny_p, w_use))
+                cur_x, cur_y = nx_p, ny_p
 
+        # 3. 对所有同层连续走线执行 45° 倒角后处理，彻底消除直角走线
+        segs = self._chamfer_same_layer_corners(segs, occ_top, occ_bot)
         return segs, vias
 
     @staticmethod
@@ -544,7 +757,7 @@ class DeterministicPcbAStarRouter:
                     all_edges_ok = False
                     break
 
-                segs, vias = self._path_to_primitives(net, width_mil, p1, p2, path)
+                segs, vias = self._path_to_primitives(net, width_mil, p1, p2, path, occ_top=occ_top, occ_bot=occ_bot)
                 net_segs.extend(segs)
                 net_vias.extend(vias)
 
@@ -565,3 +778,25 @@ class DeterministicPcbAStarRouter:
                 out.fallback_nets.append(net)
 
         return out
+
+
+def count_right_angle_bends(segments: list[RoutedSegment], tol_mil: float = 0.4) -> int:
+    """统计同层相邻走线中存在的 90° 直角/锐角拐点数（工程规范应为 0，所有拐点须 45° 倒角）。"""
+    bad = 0
+    for i in range(len(segments) - 1):
+        s1 = segments[i]
+        s2 = segments[i + 1]
+        if s1.net != s2.net or s1.layer_id != s2.layer_id:
+            continue
+        if math.hypot(s2.x1 - s1.x2, s2.y1 - s1.y2) > tol_mil:
+            continue
+        v1x, v1y = s1.x2 - s1.x1, s1.y2 - s1.y1
+        v2x, v2y = s2.x2 - s2.x1, s2.y2 - s2.y1
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        if l1 < 0.5 or l2 < 0.5:
+            continue
+        cos_turn = (v1x * v2x + v1y * v2y) / (l1 * l2)
+        if cos_turn <= 0.26:
+            bad += 1
+    return bad

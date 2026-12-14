@@ -8,6 +8,7 @@ from pathlib import Path
 from pinbridge.eda.astar_router import (
     DeterministicPcbAStarRouter,
     PadInfo,
+    count_right_angle_bends,
     select_hybrid_target_nets,
 )
 from pinbridge.eda.eprj3_parser import parse_eprj3_project
@@ -111,6 +112,8 @@ class TestPcbRouterNetClasses(unittest.TestCase):
         # OSC_IN 为时钟网络，top_only_prefer=True 应在顶层绕开 (200,100) 障碍焊盘且 0 过孔
         self.assertTrue(out.net_stats["OSC_IN"]["top_only"])
         self.assertEqual(out.net_stats["OSC_IN"]["vias"], 0)
+        # 严查 PCB 工程走线规范：禁止任何同层 90° 直角走线（全部须 45° 倒角）
+        self.assertEqual(count_right_angle_bends(out.segments), 0)
 
 
 if __name__ == "__main__":
