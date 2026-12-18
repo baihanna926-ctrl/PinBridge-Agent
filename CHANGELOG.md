@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 2026-12-18 — 完成模块 A6–A7（三端联动重构 / 固件跨平台迁移与编译在环闭环）& Case 3 双版改版工程
+- **完成模块 A6（原理图/PCB/BOM 三端联动重构与自动修复）**：新增 `src/pinbridge/eda/fixer.py` 与 `src/pinbridge/eda/migrator.py`，解锁 `pinbridge fix` 与 `pinbridge migrate` 命令：
+  - 支持基于事务快照的安全预览（Dry-Run）与真实写回修复（自动添加缺失上拉电阻、标记悬空引脚 `NO_CONNECT`），写回后自动执行原理图/PCB 双端 DRC 复检，异常时无损回滚；
+  - 打通「跨手册约束求解 → ECO 变更单 → 固件迁移编译闭环 → `lceda-pro` 双端 DRC 复检与 BOM 导出」端到端流水线。
+- **完成模块 A7（跨平台固件生成、编译在环验证与双版改版 Diff）**：新增 `src/pinbridge/codegen/`（`generator.py`、`compiler_loop.py`、`differ.py`）与 `tests/test_codegen_and_build_verify.py`，解锁 `pinbridge codegen`、`pinbridge build-verify` 与 `pinbridge diff` 命令：
+  - 自动生成 `board_pins.h`、时钟树与外设初始化 Bring-up 代码（覆盖 `stm32-hal` / `esp-idf` 跨架构模板）；
+  - 支持真实 GCC 交叉编译在环验证与 C99 语义契约兜底校验，以及 `v1 -> v2` `.eprj3` 硬件差异分析与 `board_pins.patch` 自动生成。
+- **新增 Case 3 真实改版工程**（`examples/03_motor_ctrl_upgrade/`）：锁定 `TB6612FNG` 电机驱动功率级 + CAN + 24V 采样分压电路，完整交付 `v1`（`STM32F103`，19 器件 DRC=0）与 `v2`（`STM32F407VET6`，22 器件 DRC=0）两版真实 `.eprj3` 工程，支持一键 `pinbridge diff` 输出硬件与固件 Patch。
+- **多模型推理客户端与单窗桥接稳定性加固**：
+  - 升级 `src/pinbridge/llm.py`：支持推理型大模型 `<think>` 标签剥离、HTTP 400 参数自动降级（`response_format`/`temperature`）、`IncompleteRead` 瞬断重试与超时不重复计费保护，兼容主流 OpenAI 协议兼容端点；
+  - 优化 `src/pinbridge/agent/auditor.py` 上下文序列化（剔除空字段与紧凑 JSON，减少 ~37% 输入 Token 消耗且零信息损失）；
+  - 扩展 `src/pinbridge/eda/pcb_router.py` 支持复用已有会话 `existing_session_id`。
+- 同步更新 `ACCEPTANCE.md`（标记 `A6 ✅`、`A7 ✅`、`Case 3 ✅`）与 `examples/README.md`。
+
 ### 2026-12-14 — 消除 PCB 90° 直角走线（45° 倒角升级）& 完成模块 A5（非 Pin-to-Pin 换主控约束求解与阻容重算）
 - **PCB 工程走线规范升级**：升级 `src/pinbridge/eda/astar_router.py`，新增焊盘径向 45° 八向狗腿线出口、逃逸射线异网走线碰撞拦截与带障碍栅格安全校验的同层 45° 倒角后处理；新增 `count_right_angle_bends()` 及 `tests/test_pcb_router_rules.py` 零直角断言，并在 Case 1 工程实机复跑验证 PinBridge 自研锁定走线 **0 处 90° 直角拐点**、0 飞线、6/6 分级线宽审计 PASS。
 - **完成模块 A5（非 Pin-to-Pin 主控迁移约束求解器）**：新增 `src/pinbridge/solver/`（`target_catalog.py`、`passives_calc.py`、`pinmux_solver.py`）与 `tests/test_pinmux_solver.py`，解锁 `pinbridge solve-migrate` 命令：

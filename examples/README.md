@@ -6,4 +6,4 @@
 | :--- | :--- | :--- | :--- | :--- |
 | [`01_mcu_migration_eco/`](01_mcu_migration_eco/README.md) | 工业传感控制板跨架构国产替代 | `STM32F103C8T6` → `CH32V203C8T6` (RISC-V) / `ESP32-S3` + `TINY8-UNSAT` 异常拦截 | 21 器件 140/140 (100%) 一致性 → 双路径非 Pin-to-Pin 约束求解 + UNSAT 冲突定位 → ECO + 跨架构固件编译通过 | ✅ 已完成并实测通过 |
 | [`02_multirail_iot_audit/`](02_multirail_iot_audit/README.md) | 多电源域物联网板跨手册安全审查 | `ESP32-S3-N16R8` + `ME6211` + 5V `AT24C02` + 3.3V `LSM6DS3TR-C` | 18 器件 124/124 (100%) 一致性 → 0 误报检出 5V 过压/PSRAM 冲突/LDO 212°C 过热/悬空引脚 → `fix --apply` 自动放上拉+标 NC 后 DRC 清零 | ✅ 已完成并实测通过 |
-| `03_motor_ctrl_upgrade/` | 电机/执行器驱动采集板升级改版 | 锁定 `TB6612FNG` + CAN + 24V 分压/RC 滤波，主控 `STM32F103` (`v1`) → `STM32F407VET6` (`v2`) | `v1` & `v2` 双版锁定功率级升级改版 → 跨封装迁移编译闭环 + `v1 -> v2` `board_pins.patch` | ⏳ 随 A6–A7 里程碑推送 |
+| [`03_motor_ctrl_upgrade/`](03_motor_ctrl_upgrade/README.md) | 电机/执行器驱动采集板升级改版 | 锁定 `TB6612FNG` + CAN + 24V 分压/RC 滤波，主控 `STM32F103` (`v1`) → `STM32F407VET6` (`v2`) | `v1` (19 器件 DRC=0) & `v2` (22 器件 DRC=0) 双版 100% 匹配 → 跨封装迁移编译通过 + 真实 `v1 -> v2` `board_pins.patch` | ✅ 已完成并实测通过 |

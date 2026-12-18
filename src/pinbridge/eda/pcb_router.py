@@ -680,6 +680,7 @@ def run_pcb_auto_route(
     hybrid_ratio: float = 0.5,
     headless: bool = True,
     keep_open: bool = False,
+    existing_session_id: str | None = None,
 ) -> PcbRouteResult:
     """运行 50/50 混合布线闭环：PinBridge 自研双层障碍感知 A* 直布 ~50% 关键网络 + 嘉立创极速内核协同布齐剩余 ~50% 网络。"""
     import time
@@ -732,9 +733,10 @@ def run_pcb_auto_route(
     bridge.doctor()
     bridge.query_mode()
 
-    session_id: str | None = None
+    session_id: str | None = existing_session_id
     try:
-        session_id = bridge.open_project(eprj3_file, headless=headless)
+        if not session_id:
+            session_id = bridge.open_project(eprj3_file, headless=headless)
 
         # 阶段 1：DFM 封装推离、绘制板框、注册网络类并导出真实焊盘几何
         prep_js = _build_lceda_prep_and_dump_pads_js(

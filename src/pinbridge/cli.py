@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pinbridge import __version__
 from pinbridge.agent import run_full_audit
+from pinbridge.codegen import diff_eprj3_revisions, generate_bringup_firmware, verify_firmware_build
 from pinbridge.datasheet import (
     DatasheetExtractError,
     extract_board_specs_from_eprj3,
@@ -19,6 +20,8 @@ from pinbridge.datasheet import (
 )
 from pinbridge.eda.bridge import LcedaCliError
 from pinbridge.eda.eprj3_parser import Eprj3ParseError, parse_eprj3_project
+from pinbridge.eda.fixer import run_auto_fix
+from pinbridge.eda.migrator import run_end_to_end_migration
 from pinbridge.eda.pcb_router import run_pcb_auto_route
 from pinbridge.eda.tidy import run_schematic_tidy
 from pinbridge.solver import list_builtin_targets, solve_mcu_migration
@@ -334,6 +337,145 @@ def cmd_solve_migrate(args: argparse.Namespace) -> int:
     return 0 if plan.feasible else 1
 
 
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """运行端到端跨平台换主控三端联动流水线 (约束求解 -> ECO -> 固件迁移编译闭环 -> 可选 lceda-pro 复检/BOM)。"""
+    try:
+        res = run_end_to_end_migration(
+            source_eprj3=args.project,
+            target_mcu=args.to_mcu,
+            output_dir=args.output,
+            target_spec_path=args.target_spec,
+            apply_to_eda=args.apply,
+            headless=(not args.gui),
+            mcu_designator=args.mcu,
+            compiler_path=args.cc,
+        )
+    except (Eprj3ParseError, DatasheetExtractError, LcedaCliError, ValueError) as exc:
+        print(f"[ERROR] 端到端主控迁移执行失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if res.plan.feasible and not res.rolled_back else 1
+
+    print(f"=== 端到端跨平台主控迁移闭环: {res.plan.source_mcu} -> {res.plan.target_mcu} ===")
+    print(f"[OK] ECO 工程变更单 : {res.eco_markdown_path}")
+    print(f"[OK] 求解耗时/直出率: {res.plan.solve_time_ms:.2f}ms | 同侧扇出直出率={res.plan.same_side_fanout_ratio * 100:.1f}%")
+    if res.firmware_result:
+        print(f"[OK] 迁移后固件目录 : {res.firmware_result.output_dir} ({res.firmware_result.target_platform}, 映射 {res.firmware_result.mapped_io_count} 信号)")
+    if res.build_verify:
+        bv = res.build_verify
+        tag = "[PASS]" if bv.passed else "[FAIL]"
+        print(f"{tag} 固件编译闭环验证: mode={bv.verifier_mode}, compiler={bv.compiler_used}, checks={len(bv.contract_checks_passed)}")
+        for chk in bv.contract_checks_passed:
+            print(f"       ✓ {chk}")
+    if res.applied_to_eda:
+        print(
+            f"[EDA] sch_Drc={res.eda_sch_drc_passed} | pcb_Drc={res.eda_pcb_drc_passed} | "
+            f"BOM={res.exported_bom_csv or '(未导出)'}"
+        )
+    if res.eda_sync_note:
+        print(f"[INFO] {res.eda_sync_note}")
+    return 0 if res.plan.feasible and not res.rolled_back else 1
+
+
+def cmd_fix(args: argparse.Namespace) -> int:
+    """调用嘉立创 EDA CLI (lceda-pro) 自动修复原理图并执行二次 DRC 复检。"""
+    try:
+        res = run_auto_fix(
+            target_path=args.project,
+            apply_changes=args.apply,
+            extra_pullups=args.add_pullup,
+            headless=(not args.gui),
+            mcu_designator=args.mcu,
+        )
+    except (Eprj3ParseError, LcedaCliError, ValueError) as exc:
+        print(f"[ERROR] 修复执行失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 1 if res.error_message else 0
+
+    mode_label = "DRY-RUN 预览模式 (加 --apply 真实写入)" if res.dry_run else "LIVE 真实写回模式 (lceda-pro CLI)"
+    print(f"工程修复: {res.project_name} | 模式: {mode_label}")
+    for idx, act in enumerate(res.planned_actions, 1):
+        print(f"  {idx}. [{act['action_type']}] {act.get('description', '')}")
+    if not res.dry_run and res.planned_actions:
+        if res.error_message:
+            print(f"[ROLLBACK] {res.error_message}")
+            return 1
+        print(f"[OK] 已写回 {len(res.applied_actions)} 项 | 原生原理图 DRC: passed={res.sch_drc_passed}, 违规={res.sch_drc_violation_count}")
+    return 0
+
+
+def cmd_codegen(args: argparse.Namespace) -> int:
+    """生成跨平台板级头文件、时钟树与 Bring-up 自检固件，并可选立即触发编译验证。"""
+    try:
+        res = generate_bringup_firmware(
+            target_path=args.project,
+            output_dir=args.output,
+            target_platform=args.target,
+            mcu_designator=args.mcu,
+        )
+    except Eprj3ParseError as exc:
+        print(f"[ERROR] 固件生成失败: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"[OK] 目标平台: {res.target_platform} | 主控: {res.mcu_part_name} | 映射信号数: {res.mapped_io_count}")
+    for fp in res.generated_files:
+        print(f"  -> {fp}")
+
+    if args.verify_compile:
+        bv = verify_firmware_build(res.output_dir, compiler_path=args.cc)
+        print(f"[{'PASS' if bv.passed else 'FAIL'}] 编译在环校验: mode={bv.verifier_mode}, compiler={bv.compiler_used}")
+        return 0 if bv.passed else 1
+    return 0
+
+
+def cmd_build_verify(args: argparse.Namespace) -> int:
+    """对已生成/迁移的固件目录执行真实交叉编译或 C99 契约验证闭环。"""
+    bv = verify_firmware_build(
+        firmware_dir=args.firmware_dir,
+        compiler_path=args.cc,
+        auto_fix_with_llm=args.auto_fix,
+    )
+    if args.json:
+        print(json.dumps(bv.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"[{'PASS' if bv.passed else 'FAIL'}] Compile-in-the-Loop 校验 ({bv.verifier_mode} / {bv.compiler_used})")
+        for chk in bv.contract_checks_passed:
+            print(f"  ✓ {chk}")
+        for err in bv.errors:
+            print(f"  ✗ ERROR: {err}")
+        for warn in bv.warnings:
+            print(f"  ! NOTE: {warn}")
+    return 0 if bv.passed else 1
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    """对比 v1 与 v2 两版 .eprj3 工程并生成固件引脚变更 Patch。"""
+    try:
+        res = diff_eprj3_revisions(
+            v1_path=args.v1_project,
+            v2_path=args.v2_project,
+            output_dir=args.output,
+            target_platform=args.target,
+            mcu_designator=args.mcu,
+        )
+    except Eprj3ParseError as exc:
+        print(f"[ERROR] 改版对比失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    print(res.to_markdown())
+    for fp in res.written_files:
+        print(f"[OK] 已写入产物: {fp}")
+    return 0
+
+
 def cmd_tidy(args: argparse.Namespace) -> int:
     """自动整理原理图过短引脚短线与网络标签/位号重叠，支持事务回滚与 DRC/网表零变更核验。"""
     try:
@@ -532,6 +674,30 @@ def build_parser() -> argparse.ArgumentParser:
     mig_parser.add_argument("-o", "--output", help="保存 ECO 变更单路径（.md 或 .json）")
     mig_parser.set_defaults(func=cmd_solve_migrate)
 
+    e2e_parser = subparsers.add_parser(
+        "migrate",
+        help="端到端跨平台换主控三端联动重构（求解 + ECO + 固件迁移编译 + 可选 lceda-pro 复检/BOM）",
+    )
+    e2e_parser.add_argument("project", help="源 .eprj3 文件路径或工程根目录路径")
+    e2e_parser.add_argument("--to-mcu", required=True, help=f"目标主控型号（内置: {', '.join(list_builtin_targets())}）")
+    e2e_parser.add_argument("--target-spec", help="可选：外部抽取的目标芯片规格 JSON/手册")
+    e2e_parser.add_argument("--mcu", help="指定源主控位号")
+    e2e_parser.add_argument("--apply", action="store_true", help="调用 lceda-pro 执行双端 DRC 复检与立创 BOM 导出")
+    e2e_parser.add_argument("--gui", action="store_true", help="可见窗口模式执行 EDA 联动")
+    e2e_parser.add_argument("--cc", help="可选：显式指定交叉编译器路径 (arm-none-eabi-gcc / riscv-gcc)")
+    e2e_parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    e2e_parser.add_argument("-o", "--output", default="outputs/migration_eco", help="迁移产物与固件输出目录")
+    e2e_parser.set_defaults(func=cmd_migrate)
+
+    fix_parser = subparsers.add_parser("fix", help="通过 lceda-pro 自动写回修复原理图并执行二次 DRC 复检")
+    fix_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    fix_parser.add_argument("--mcu", help="指定主控 MCU 位号")
+    fix_parser.add_argument("--add-pullup", action="append", default=[], help="追加上下拉修复指令 <信号>:<电源或GND>[:阻值]")
+    fix_parser.add_argument("--apply", action="store_true", help="真实写入工程（默认安全预览模式）")
+    fix_parser.add_argument("--gui", action="store_true", help="可见窗口模式执行")
+    fix_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    fix_parser.set_defaults(func=cmd_fix)
+
     tidy_parser = subparsers.add_parser(
         "tidy",
         help="原理图防重叠自动整理（拉长短引脚线、重排网络标签与元件标注，并校验 DRC 与网表零变更）",
@@ -559,6 +725,31 @@ def build_parser() -> argparse.ArgumentParser:
     route_parser.add_argument("--keep-open", action="store_true", help="布线完成后保持嘉立创 EDA 窗口打开以便查看")
     route_parser.add_argument("--json", action="store_true", help="输出 JSON")
     route_parser.set_defaults(func=cmd_route)
+
+    cg_parser = subparsers.add_parser("codegen", help="一键生成跨平台 board_pins.h、时钟树与 Bring-up 固件")
+    cg_parser.add_argument("project", help=".eprj3 文件路径或工程根目录路径")
+    cg_parser.add_argument("--target", choices=["auto", "esp-idf", "stm32-hal"], default="auto")
+    cg_parser.add_argument("--mcu", help="指定主控位号")
+    cg_parser.add_argument("--verify-compile", action="store_true", help="生成后立即运行编译在环验证")
+    cg_parser.add_argument("--cc", help="可选：交叉编译器路径")
+    cg_parser.add_argument("-o", "--output", default="outputs/generated_fw", help="固件输出目录")
+    cg_parser.set_defaults(func=cmd_codegen)
+
+    bv_parser = subparsers.add_parser("build-verify", help="对固件目录执行真实 GCC 编译在环或 C99 契约验证")
+    bv_parser.add_argument("firmware_dir", help="包含 board_pins.h 与 board_bringup.c 的目录")
+    bv_parser.add_argument("--cc", help="可选：交叉编译器路径")
+    bv_parser.add_argument("--auto-fix", action="store_true", help="编译报错时启用 LLM 自动修复闭环")
+    bv_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    bv_parser.set_defaults(func=cmd_build_verify)
+
+    diff_parser = subparsers.add_parser("diff", help="对比 v1 与 v2 两版 .eprj3 工程并生成固件变更 Patch")
+    diff_parser.add_argument("v1_project", help="旧版 (v1) .eprj3 路径")
+    diff_parser.add_argument("v2_project", help="新版 (v2) .eprj3 路径")
+    diff_parser.add_argument("--target", choices=["auto", "esp-idf", "stm32-hal"], default="auto")
+    diff_parser.add_argument("--mcu", help="指定主控位号")
+    diff_parser.add_argument("--json", action="store_true", help="输出 JSON")
+    diff_parser.add_argument("-o", "--output", help="输出改版报告与 board_pins.patch 的目录")
+    diff_parser.set_defaults(func=cmd_diff)
 
     return parser
 

@@ -304,24 +304,31 @@ def _build_llm_context(
                 desc_list.append(f"{ref}.{pnum}({comp.part_name}:{pname})")
         non_mcu_signal_nets[net_name] = desc_list
 
+    def _strip_empty(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {k: _strip_empty(v) for k, v in obj.items() if v not in (None, "", [], {})}
+        if isinstance(obj, list):
+            return [_strip_empty(v) for v in obj if v not in (None, "", [], {})]
+        return obj
+
     spec_brief = {
-        name: {
+        name: _strip_empty({
             "role": sp.role,
             "package": sp.package,
             "electrical": asdict(sp.electrical),
-        }
+        })
         for name, sp in board_specs.items()
     }
 
-    context_obj = {
+    context_obj = _strip_empty({
         "semantic_topology": base,
         "board_datasheet_specs": spec_brief,
         "thermal_margin_calculations": [asdict(t) for t in thermal_items],
         "peripheral_ic_control_pins": ic_control_pins,
         "non_mcu_signal_nets": non_mcu_signal_nets,
         "deterministic_findings": [f.to_dict() for f in rule_findings],
-    }
-    return json.dumps(context_obj, ensure_ascii=False, indent=2)
+    })
+    return json.dumps(context_obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def run_full_audit(
@@ -331,6 +338,7 @@ def run_full_audit(
     offline: bool = False,
     model_override: str | None = None,
     base_url_override: str | None = None,
+    api_key_override: str | None = None,
     env_file: Path | None = None,
 ) -> AuditReport:
     """执行「全板解析 -> 多源芯片手册加载 -> 定量电气/热裕量核算 -> 多模型联合审计」全流水线。"""
@@ -372,6 +380,7 @@ def run_full_audit(
             env_file=env_file,
             model_override=model_override,
             base_url_override=base_url_override,
+            api_key_override=api_key_override,
         )
         client = LlmClient(cfg)
         user_prompt = _build_llm_context(sem, board_specs, det_findings, thermal_items)
